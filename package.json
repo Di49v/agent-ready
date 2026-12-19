@@ -1,6 +1,9 @@
 {
-  "dependencies": {
-    "gasp": "^0.0.2",
-    "gsap": "^3.15.1"
+  "name": "agentready-monorepo",
+  "private": true,
+  "scripts": {
+    "dev:web": "pnpm --filter web dev",
+    "build:web": "pnpm --filter web build",
+    "lint:web": "pnpm --filter web lint"
   }
 }

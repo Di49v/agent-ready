@@ -1,0 +1,42 @@
+// OWNER: Core Lead — Flip NEXT_PUBLIC_USE_MOCKS=false in .env.local to talk to live FastAPI services
+import type {
+  ApiKeyRecord,
+  BenchmarkScenarioResult,
+  CatalogItem,
+  OrderTrace,
+} from "@/lib/contracts/agentready";
+import { MOCK_CATALOG } from "@/lib/mocks/catalog";
+import { MOCK_API_KEYS, MOCK_BENCHMARK, MOCK_TRACES } from "@/lib/mocks/controlPlane";
+
+export const USE_MOCKS = process.env.NEXT_PUBLIC_USE_MOCKS !== "false";
+
+const MOCK_STORE_URL = process.env.NEXT_PUBLIC_MOCK_STORE_URL ?? "http://localhost:8001";
+const CONTROL_PLANE_URL = process.env.NEXT_PUBLIC_CONTROL_PLANE_URL ?? "http://localhost:8002";
+
+export async function fetchCatalog(): Promise<CatalogItem[]> {
+  if (USE_MOCKS) return MOCK_CATALOG;
+  const res = await fetch(`${MOCK_STORE_URL}/v1/catalog`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Catalog fetch failed (${res.status})`);
+  return res.json();
+}
+
+export async function fetchOrderTraces(): Promise<OrderTrace[]> {
+  if (USE_MOCKS) return MOCK_TRACES;
+  const res = await fetch(`${CONTROL_PLANE_URL}/v1/traces`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Traces fetch failed (${res.status})`);
+  return res.json();
+}
+
+export async function fetchBenchmarkResults(): Promise<BenchmarkScenarioResult[]> {
+  if (USE_MOCKS) return MOCK_BENCHMARK;
+  const res = await fetch(`${CONTROL_PLANE_URL}/v1/benchmarks/latest`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Benchmark fetch failed (${res.status})`);
+  return res.json();
+}
+
+export async function fetchApiKeys(): Promise<ApiKeyRecord[]> {
+  if (USE_MOCKS) return MOCK_API_KEYS;
+  const res = await fetch(`${CONTROL_PLANE_URL}/v1/api-keys`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`API keys fetch failed (${res.status})`);
+  return res.json();
+}

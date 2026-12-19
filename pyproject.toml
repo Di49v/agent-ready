@@ -1,0 +1,13 @@
+[tool.uv.workspace]
+members = [
+    "packages/schema",
+    "packages/runtime-sdk",
+    "packages/test-kit",
+    "apps/mock-store",
+    "apps/control-plane",
+    "apps/agent-service",
+]
+
+[tool.uv.sources]
+agentready-schema = { workspace = true }
+agentready-runtime-sdk = { workspace = true }

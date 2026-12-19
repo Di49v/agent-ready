@@ -1,0 +1,26 @@
+[project]
+name = "agentready-control-plane"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Di49v", email = "sehj2006@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "agentready-schema",
+    "fastapi>=0.168.3",
+    "psycopg[binary]>=3.3.10",
+    "sqlalchemy>=2.1.10",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[project.scripts]
+agentready-control-plane = "agentready_control_plane:main"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+agentready-schema = { workspace = true }

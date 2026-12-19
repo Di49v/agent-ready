@@ -1,0 +1,25 @@
+[project]
+name = "agentready-agent-service"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Di49v", email = "sehj2006@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "agentready-schema",
+    "httpx>=0.29.0",
+    "langchain-core>=1.9.5",
+    "langgraph>=1.3.5",
+]
+
+[project.scripts]
+agentready-agent-service = "agentready_agent_service:main"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+agentready-schema = { workspace = true }

@@ -1,0 +1,26 @@
+[project]
+name = "agentready-mock-store"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Di49v", email = "sehj2006@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "agentready-runtime-sdk",
+    "agentready-schema",
+    "fastapi>=0.168.3",
+    "uvicorn[standard]>=0.58.0",
+]
+
+[project.scripts]
+agentready-mock-store = "agentready_mock_store:main"
+
+[build-system]
+requires = ["uv_build>=0.11.7,<0.12.0"]
+build-backend = "uv_build"
+
+[tool.uv.sources]
+agentready-schema = { workspace = true }
+agentready-runtime-sdk = { workspace = true }
