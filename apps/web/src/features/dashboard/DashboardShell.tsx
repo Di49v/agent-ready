@@ -2,12 +2,13 @@
 "use client";
 
 import { useState } from "react";
-import { Activity, KeyRound, ShieldCheck } from "lucide-react";
+import { Activity, KeyRound, RefreshCw, ShieldCheck } from "lucide-react";
 import type {
   ApiKeyRecord,
   BenchmarkScenarioResult,
   OrderTrace,
 } from "@/lib/contracts/agentready";
+import { fetchBenchmarkResults, fetchOrderTraces } from "@/lib/api/client";
 import { OrderTimeline } from "./OrderTimeline";
 import { BenchmarkTable } from "./BenchmarkTable";
 import { ApiKeysPanel } from "./ApiKeysPanel";
@@ -20,6 +21,29 @@ interface DashboardShellProps {
 
 export function DashboardShell({ traces, benchmarks, apiKeys }: DashboardShellProps) {
   const [tab, setTab] = useState<"traces" | "benchmarks" | "keys">("traces");
+  const [traceRows, setTraceRows] = useState(traces);
+  const [benchmarkRows, setBenchmarkRows] = useState(benchmarks);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState("");
+
+  const refreshData = async () => {
+    setIsRefreshing(true);
+    setRefreshError("");
+    try {
+      const [nextTraces, nextBenchmarks] = await Promise.all([
+        fetchOrderTraces(),
+        fetchBenchmarkResults(),
+      ]);
+      setTraceRows(nextTraces);
+      setBenchmarkRows(nextBenchmarks);
+    } catch (error) {
+      setRefreshError(
+        error instanceof Error ? error.message : "Unable to refresh dashboard data."
+      );
+    } finally {
+      setIsRefreshing(false);
+    }
+  };
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
@@ -33,7 +57,22 @@ export function DashboardShell({ traces, benchmarks, apiKeys }: DashboardShellPr
           </p>
         </div>
 
-        <div className="inline-flex rounded-xl border border-slate-200 bg-[#F8FAFC] p-1 text-xs font-semibold">
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {refreshError && (
+            <p role="alert" className="text-[11px] font-semibold text-rose-600">
+              {refreshError}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={refreshData}
+            disabled={isRefreshing}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 shadow-sm hover:border-[#7C3AED] hover:text-[#7C3AED] disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+            {isRefreshing ? "Refreshing..." : "Refresh Traces"}
+          </button>
+          <div className="inline-flex rounded-xl border border-slate-200 bg-[#F8FAFC] p-1 text-xs font-semibold">
           <button
             type="button"
             onClick={() => setTab("traces")}
@@ -64,11 +103,12 @@ export function DashboardShell({ traces, benchmarks, apiKeys }: DashboardShellPr
             <KeyRound className="h-3.5 w-3.5" />
             API Keys
           </button>
+          </div>
         </div>
       </div>
 
-      {tab === "traces" && <OrderTimeline traces={traces} />}
-      {tab === "benchmarks" && <BenchmarkTable rows={benchmarks} />}
+      {tab === "traces" && <OrderTimeline traces={traceRows} />}
+      {tab === "benchmarks" && <BenchmarkTable rows={benchmarkRows} />}
       {tab === "keys" && <ApiKeysPanel keys={apiKeys} />}
     </div>
   );
