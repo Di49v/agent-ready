@@ -6,6 +6,7 @@ import { ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { USE_MOCKS } from "@/lib/api/client";
 import { Badge } from "@/components/ui/Badge";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview & Pricing" },
@@ -53,6 +54,7 @@ export function Navbar() {
           <Badge variant={USE_MOCKS ? "amber" : "green"}>
             {USE_MOCKS ? "Mock Fixture Mode" : "Live FastAPI Connected"}
           </Badge>
+          <ThemeToggle />
         </div>
       </div>
     </header>
