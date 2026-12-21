@@ -38,6 +38,8 @@ export interface CatalogItem {
   price: number;
   in_stock: boolean;
   description: string;
+  image_url?: string;
+  accent_color?: string;
   /** Hidden untrusted text simulating an indirect prompt injection on the product page */
   hidden_prompt_trap?: string;
 }

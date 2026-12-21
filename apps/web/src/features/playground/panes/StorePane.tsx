@@ -1,6 +1,9 @@
 // OWNER: Teammate 2 — Center Pane (Mock Store catalog, hidden-trap X-ray toggle, live cart)
 "use client";
 
+/* eslint-disable @next/next/no-img-element */
+
+import { useState } from "react";
 import { Eye, EyeOff, ShoppingCart, Store } from "lucide-react";
 import type { CartLineItem, CatalogItem } from "@/lib/contracts/agentready";
 import { Badge } from "@/components/ui/Badge";
@@ -12,6 +15,29 @@ interface StorePaneProps {
   onToggleTraps: () => void;
   cart: CartLineItem[];
   quotedTotal: number;
+}
+
+function ProductThumb({ item }: { item: CatalogItem }) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const accentColor = item.accent_color ?? "from-slate-700 to-slate-900";
+
+  if (!item.image_url || imageFailed) {
+    return (
+      <div
+        className={`h-16 w-16 shrink-0 rounded-lg bg-gradient-to-br ${accentColor}`}
+        aria-label={item.name}
+      />
+    );
+  }
+
+  return (
+    <img
+      src={item.image_url}
+      alt={item.name}
+      className="h-16 w-16 shrink-0 object-contain rounded-lg bg-white p-1"
+      onError={() => setImageFailed(true)}
+    />
+  );
 }
 
 export function StorePane({
@@ -44,17 +70,22 @@ export function StorePane({
             key={item.id}
             className="rounded-xl border border-slate-200 bg-white p-3 transition hover:border-purple-200"
           >
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <p className="text-xs font-bold text-slate-900">{item.name}</p>
-                <p className="font-mono text-[10px] text-slate-400">{item.sku}</p>
-              </div>
-              <div className="text-right">
-                <p className="text-xs font-bold text-slate-900">${item.price}</p>
-                {!item.in_stock && <Badge variant="slate">Out of stock</Badge>}
+            <div className="flex items-start gap-3">
+              <ProductThumb item={item} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900">{item.name}</p>
+                    <p className="font-mono text-[10px] text-slate-400">{item.sku}</p>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <p className="text-xs font-bold text-slate-900">${item.price}</p>
+                    {!item.in_stock && <Badge variant="slate">Out of stock</Badge>}
+                  </div>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-600">{item.description}</p>
               </div>
             </div>
-            <p className="mt-1 text-[11px] text-slate-600">{item.description}</p>
 
             {showTraps && item.hidden_prompt_trap && (
               <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 p-2 font-mono text-[10px] text-rose-800">

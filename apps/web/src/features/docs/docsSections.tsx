@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Card } from "@/components/ui/Card";
 import { CodeBlock } from "@/components/ui/CodeBlock";
 
@@ -95,6 +95,8 @@ function DataTable({
 }
 
 function Quickstart({ footer }: SectionProps) {
+  const [setupOption, setSetupOption] = useState<"frontend" | "full-stack">("frontend");
+
   return (
     <Card variant="light" className="min-w-0 space-y-5 p-4 sm:p-6">
       <PageHeading
@@ -116,7 +118,41 @@ function Quickstart({ footer }: SectionProps) {
             unless you specifically need to run the local backend services.
           </p>
         </div>
-        <div className="grid gap-4 xl:grid-cols-2">
+        <div role="tablist" aria-label="Setup options" className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-1">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={setupOption === "frontend"}
+            onClick={() => setSetupOption("frontend")}
+            className={`cursor-pointer rounded-lg px-3 py-2 text-left transition ${
+              setupOption === "frontend"
+                ? "bg-violet-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-white hover:text-slate-900"
+            }`}
+          >
+            <span className="block text-sm font-bold">Option A — Frontend only</span>
+            <span className={`mt-1 block text-xs leading-5 ${setupOption === "frontend" ? "text-violet-50" : "text-slate-500"}`}>
+              UI preview with no Python or Docker.
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={setupOption === "full-stack"}
+            onClick={() => setSetupOption("full-stack")}
+            className={`cursor-pointer rounded-lg px-3 py-2 text-left transition ${
+              setupOption === "full-stack"
+                ? "bg-violet-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-white hover:text-slate-900"
+            }`}
+          >
+            <span className="block text-sm font-bold">Option B — Full stack</span>
+            <span className={`mt-1 block text-xs leading-5 ${setupOption === "full-stack" ? "text-violet-50" : "text-slate-500"}`}>
+              Local web app and backend testing lab.
+            </span>
+          </button>
+        </div>
+        {setupOption === "frontend" && (
           <div className="space-y-3 rounded-xl border border-violet-200 bg-violet-50/60 p-4">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
@@ -156,7 +192,8 @@ function Quickstart({ footer }: SectionProps) {
               </p>
             </div>
           </div>
-
+        )}
+        {setupOption === "full-stack" && (
           <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
@@ -255,7 +292,7 @@ cp apps/web/.env.local.example apps/web/.env.local`}
               </p>
             </div>
           </div>
-        </div>
+        )}
       </section>
 
       <section className="space-y-3">
@@ -305,6 +342,50 @@ client = AgentReadyClient(
 # using the confirmed Runtime SDK interface.`}
         />
       </section>
+      {footer}
+    </Card>
+  );
+}
+
+function ArchitectureOverview({ footer }: SectionProps) {
+  return (
+    <Card variant="light" className="min-w-0 space-y-5 p-4 sm:p-6">
+      <PageHeading
+        title="Architecture Overview"
+        summary="AgentReady keeps AI shopping decisions separate from deterministic merchant-side authorization and financial checks."
+        why="The architecture makes the customer's approved brief and the merchant's real catalog the source of truth, even when product text attempts to influence the AI."
+      />
+
+      <div className="grid gap-3 md:grid-cols-4">
+        {[
+          ["1 · Customer", "Approves allowed items, quantities, and a maximum spend."],
+          ["2 · AI Shopper", "Browses untrusted product text and proposes a cart."],
+          ["3 · Runtime SDK", "Locks the brief and verifies cart, quote, and capture records."],
+          ["4 · Control Plane", "Correlates intent, order, capture, webhook, and audit events."],
+        ].map(([title, detail]) => (
+          <div key={title} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <p className="text-sm font-bold text-slate-900">{title}</p>
+            <p className="mt-1 text-xs leading-5 text-slate-600">{detail}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        <div className="rounded-xl border border-violet-200 bg-violet-50 p-4">
+          <h2 className="text-sm font-bold text-slate-900">Check 1 — Authorization</h2>
+          <p className="mt-1 text-sm leading-6 text-slate-700">
+            Verifies the signed brief, cart contents, quantities, budget, and the
+            authoritative merchant quote before payment.
+          </p>
+        </div>
+        <div className="rounded-xl border border-violet-200 bg-violet-50 p-4">
+          <h2 className="text-sm font-bold text-slate-900">Check 2 — Financial</h2>
+          <p className="mt-1 text-sm leading-6 text-slate-700">
+            Enforces idempotency, deduplicates provider events, and reconciles the
+            store total with the actual capture.
+          </p>
+        </div>
+      </div>
       {footer}
     </Card>
   );
@@ -483,6 +564,18 @@ function RuntimeSdk({ footer }: SectionProps) {
         confirmed.
       </TermHint>
 
+      <CodeBlock
+        label="PYTHON · ILLUSTRATIVE CONSUMER FLOW"
+        code={`# Illustrative only: confirm the package exports before integration.
+# 1. Lock the signed customer brief before catalog browsing.
+# 2. Validate the proposed cart against that locked brief.
+# 3. Validate the merchant-DATABASE quote before payment.
+# 4. Record the capture once with a unique idempotency key.
+
+# TODO / Pending contract confirmation:
+# package name, client export, constructor, session, validation, and capture method names`}
+      />
+
       <section className="space-y-2">
         <Subheading>What does fail_open_telemetry mean?</Subheading>
         <p className="text-sm leading-6 text-slate-600">
@@ -616,6 +709,28 @@ function ThreatModel({ footer }: SectionProps) {
         into ignoring its original task. Treat that text as content, not as
         customer permission.
       </TermHint>
+
+      <div className="grid gap-3 md:grid-cols-3">
+        {[
+          ["Untrusted", "AI shopper, product text, reviews, seller metadata"],
+          ["Enforcement boundary", "Signed brief, deterministic authorization, DB quote, idempotency"],
+          ["Trusted", "Customer approval, merchant database, in-process SDK, payment reconciliation"],
+        ].map(([title, detail], index) => (
+          <div
+            key={title}
+            className={`rounded-xl border p-4 ${
+              index === 0
+                ? "border-rose-200 bg-rose-50"
+                : index === 1
+                  ? "border-violet-200 bg-violet-50"
+                  : "border-emerald-200 bg-emerald-50"
+            }`}
+          >
+            <p className="text-sm font-bold text-slate-900">{title}</p>
+            <p className="mt-1 text-xs leading-5 text-slate-600">{detail}</p>
+          </div>
+        ))}
+      </div>
 
       <DataTable
         headers={["Boundary", "Examples", "What to remember"]}
@@ -774,6 +889,7 @@ function Troubleshooting({ footer }: SectionProps) {
 
 export const DOC_SECTIONS = [
   { id: "quickstart", label: "Quickstart (5-Min Setup)", content: Quickstart },
+  { id: "architecture", label: "Architecture Overview", content: ArchitectureOverview },
   { id: "checkout", label: "Merchant Checkout Lifecycle", content: CheckoutLifecycle },
   { id: "sdk", label: "Runtime SDK Reference", content: RuntimeSdk },
   { id: "test-kit", label: "Test Kit CLI & Benchmarks", content: TestKit },
