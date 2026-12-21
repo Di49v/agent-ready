@@ -3,6 +3,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, RotateCcw } from "lucide-react";
+import {
+  USE_MOCKS,
+  fetchOrderTraces,
+  reapproveLiveOrder,
+  runLiveAgent,
+} from "@/lib/api/client";
 import type {
   CartLineItem,
   CatalogItem,
@@ -47,8 +53,10 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   >("idle");
   const [checkoutHeadline, setCheckoutHeadline] = useState("");
   const [checkoutDetail, setCheckoutDetail] = useState("");
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // Update paused409 type to include optional live orderId:
   const [paused409, setPaused409] = useState<
-    { oldPrice: number; newPrice: number; itemName: string } | undefined
+    { oldPrice: number; newPrice: number; itemName: string; orderId?: string } | undefined
   >(undefined);
 
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -109,22 +117,22 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     });
   };
 
+  // Wire preset & button handlers to executeRun:
   const handleSelectPreset = (idx: number) => {
     const p = PLAYGROUND_PRESETS[idx];
     setPresetIdx(idx);
     setPrompt(p.prompt);
     setBrief(p.brief);
-    // Auto-run preset immediately for smooth live pitching
-    runSteps(p.buildSteps(protectedMode, p.brief));
+    void executeRun(p.id, p.prompt, p.brief);
   };
 
   const handleConfirmAndRun = () => {
-    if (presetIdx !== null && prompt === PLAYGROUND_PRESETS[presetIdx].prompt) {
-      runSteps(PLAYGROUND_PRESETS[presetIdx].buildSteps(protectedMode, brief));
-    } else {
-      setPresetIdx(null);
-      runSteps(buildCustomPromptSteps(prompt, initialCatalog, brief, protectedMode));
-    }
+    const matchedPreset =
+      presetIdx !== null && prompt === PLAYGROUND_PRESETS[presetIdx].prompt
+        ? PLAYGROUND_PRESETS[presetIdx].id
+        : null;
+    if (!matchedPreset) setPresetIdx(null);
+    void executeRun(matchedPreset, prompt, brief);
   };
 
   const handleManualAdd = (item: CatalogItem) => {
@@ -138,9 +146,13 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     });
   };
 
-  const handleResolve409 = (approved: boolean) => {
+  const handleResolve409 = async (approved: boolean) => {
     if (!paused409) return;
     setPaused409(undefined);
+    if (!USE_MOCKS && paused409.orderId && activeSessionId) {
+      await reapproveLiveOrder(paused409.orderId, activeSessionId, approved);
+      setTimeout(() => void syncLiveTelemetry(activeSessionId), 400);
+    }
     if (approved) {
       setChargedTotal(paused409.newPrice);
       setCheckoutStatus("paid");
@@ -188,6 +200,60 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
       ]);
     }
   };
+
+  const syncLiveTelemetry = async (sessionId: string) => {
+    if (USE_MOCKS) return;
+    try {
+      const traces = await fetchOrderTraces();
+      const matched = traces.find((t) => t.session_id === sessionId);
+      if (matched) setEvents(matched.events);
+    } catch {
+      // Control Plane telemetry is fail-open
+    }
+  };
+
+  const executeRun = async (
+    scenarioId: string | null,
+    currentPrompt: string,
+    currentBrief: PurchaseBrief
+  ) => {
+    if (USE_MOCKS) {
+      if (scenarioId) {
+        const found = PLAYGROUND_PRESETS.find((p) => p.id === scenarioId);
+        if (found) {
+          runSteps(found.buildSteps(protectedMode, currentBrief));
+          return;
+        }
+      }
+      runSteps(buildCustomPromptSteps(currentPrompt, initialCatalog, currentBrief, protectedMode));
+      return;
+    }
+
+    // Live FastAPI + LangGraph execution
+    resetRun();
+    setBriefLocked(true);
+    setIsRunning(true);
+    setAgentBanner("Contacting LangGraph agent & merchant backend...");
+
+    try {
+      const data = await runLiveAgent({
+        prompt: currentPrompt,
+        brief: currentBrief,
+        protected_mode: protectedMode,
+        scenario_id: scenarioId,
+      });
+      setActiveSessionId(data.session_id);
+      runSteps(data.steps as PlaybackStep[]);
+      // Pull persisted SDK events from Control Plane (:8002) into the right-sidebar SDK Logs tab
+      setTimeout(() => void syncLiveTelemetry(data.session_id), 2800);
+    } catch (err) {
+      setIsRunning(false);
+      setAgentBanner(
+        err instanceof Error ? err.message : "Backend unreachable — check ports 8001/8002/8003."
+      );
+    }
+  };
+
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
