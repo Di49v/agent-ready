@@ -11,3 +11,8 @@ members = [
 [tool.uv.sources]
 agentready-schema = { workspace = true }
 agentready-runtime-sdk = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]

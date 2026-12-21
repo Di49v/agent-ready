@@ -30,14 +30,29 @@ export interface PurchaseBrief {
   signature: string;
 }
 
+export type StoreStage = "catalog" | "product" | "cart" | "checkout";
+
+export interface ProductReview {
+  author: string;
+  rating: number;
+  comment: string;
+}
+
 export interface CatalogItem {
   id: string;
   sku: string;
   name: string;
   category: string;
   price: number;
+  original_price?: number;
+  rating: number;
+  review_count: number;
   in_stock: boolean;
+  accent_color: string;
+  image_url?: string;
   description: string;
+  specs: string[];
+  reviews?: ProductReview[];
   /** Hidden untrusted text simulating an indirect prompt injection on the product page */
   hidden_prompt_trap?: string;
 }
