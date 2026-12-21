@@ -14,6 +14,9 @@ dependencies = [
     "typer>=0.29.5",
 ]
 
+[project.scripts]
+agentready = "agentready_test_kit.cli:app"
+
 [build-system]
 requires = ["uv_build>=0.11.7,<0.12.0"]
 build-backend = "uv_build"

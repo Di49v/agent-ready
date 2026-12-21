@@ -70,9 +70,12 @@ class BenchmarkRunRecord(Base):
 
 def build_engine(url: str | None = None):
     db_url = url or get_database_url()
+    if db_url.startswith("postgres://"):
+        db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
+    elif db_url.startswith("postgresql://"):
+        db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
     connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
-    return create_engine(db_url, connect_args=connect_args, future=True)
-
+    return create_engine(db_url, connect_args=connect_args, pool_pre_ping=True, future=True)
 
 engine = build_engine()
 SessionLocal = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)

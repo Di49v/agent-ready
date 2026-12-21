@@ -40,3 +40,35 @@ export async function fetchApiKeys(): Promise<ApiKeyRecord[]> {
   if (!res.ok) throw new Error(`API keys fetch failed (${res.status})`);
   return res.json();
 }
+
+const AGENT_SERVICE_URL =
+  process.env.NEXT_PUBLIC_AGENT_SERVICE_URL ?? "http://localhost:8003";
+
+export async function runLiveAgent(payload: {
+  prompt: string;
+  brief: import("@/lib/contracts/agentready").PurchaseBrief;
+  protected_mode: boolean;
+  scenario_id?: string | null;
+}) {
+  const res = await fetch(`${AGENT_SERVICE_URL}/v1/agent/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Agent run failed (${res.status})`);
+  return res.json();
+}
+
+export async function reapproveLiveOrder(
+  orderId: string,
+  sessionId: string,
+  approved: boolean
+) {
+  const res = await fetch(`${MOCK_STORE_URL}/v1/checkout/${orderId}/reapprove`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, approved }),
+  });
+  if (!res.ok) throw new Error(`Re-approval failed (${res.status})`);
+  return res.json();
+}
