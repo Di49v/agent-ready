@@ -21,7 +21,9 @@ body {
 
 /* Quick global dark-mode mapping for unstyled light surfaces */
 /* Complete dark-mode surface & text mapping */
-.dark body {
+.dark body ,
+.dark main,
+.dark section{
   background-color: #0b0a16;
   color: #f8fafc;
 }
@@ -31,30 +33,57 @@ body {
 .dark .bg-white,
 .dark [class*="bg-white/"],
 .dark .bg-\[\#F8FAFC\],
+.dark .bg-\[\#f8fafc\],
+.dark .bg-\[\#FFFFFF\],
+.dark .bg-\[\#ffffff\],
 .dark .bg-surface {
   background-color: #0f172a !important;
 }
 
 .dark .bg-slate-50,
 .dark .bg-slate-100,
+.dark .bg-slate-200,
 .dark .bg-gray-50,
-.dark .bg-gray-100 {
+.dark .bg-gray-100,
+.dark .bg-gray-200,
+.dark .bg-zinc-50,
+.dark .bg-zinc-100,
+.dark .bg-neutral-50,
+.dark .bg-neutral-100 {
   background-color: #1e293b !important;
 }
 
-/* Active nav links, light-purple cards, and soft pills */
+
 .dark .bg-\[\#F5F3FF\],
+.dark .bg-\[\#f5f3ff\],
 .dark .bg-purple-50,
+.dark .bg-purple-100,
 .dark .bg-violet-50,
-.dark .bg-indigo-50 {
-  background-color: rgba(124, 58, 237, 0.22);
+.dark .bg-violet-100,
+.dark .bg-indigo-50,
+.dark .bg-indigo-100,
+.dark [class*="bg-violet-50/"],
+.dark [class*="bg-purple-50/"],
+.dark [class*="bg-indigo-50/"] {
+  background-color: rgba(124, 58, 237, 0.16) !important;
 }
 
-/* Seamless Hero -> Pricing transition in Dark Mode */
-.dark body,
-.dark main,
-.dark section {
-  background-color: #0b0a16;
+/* Amber / yellow callouts (Docs warning/note banner) */
+.dark .bg-amber-50,
+.dark .bg-yellow-50,
+.dark [class*="bg-amber-50/"],
+.dark [class*="bg-yellow-50/"] {
+  background-color: rgba(217, 119, 6, 0.14) !important;
+  border-color: rgba(245, 158, 11, 0.35) !important;
+}
+
+/* Emerald / green callouts (VERIFIED_PAID box on landing hero) */
+.dark .bg-emerald-50,
+.dark .bg-green-50,
+.dark [class*="bg-emerald-50/"],
+.dark [class*="bg-green-50/"] {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+  border-color: rgba(16, 185, 129, 0.35) !important;
 }
 
 .dark .bg-gradient-to-b,
@@ -111,4 +140,32 @@ body {
   background-color: #0f172a;
   color: #f8fafc;
   border-color: #334155;
+}
+
+/* Inputs & textareas */
+.dark input,
+.dark textarea,
+.dark select {
+  background-color: #0f172a;
+  color: #f8fafc;
+  border-color: #334155;
+}
+
+/* 1. Kill the bg-slate-50/70 outer wrapper strip */
+.dark [class*="bg-slate-50/"] {
+  background-color: #0b0a16 !important;
+}
+
+/* 2. Darken the 3 "For Merchants" cards inside the section */
+.dark section li[class*="bg-slate-50/"] {
+  background-color: #0f172a !important;
+  border-color: #1e293b !important;
+}
+
+/* 3. Fix unreadable dark text inside the Docs amber callout */
+.dark .bg-amber-50,
+.dark .bg-amber-50 *,
+.dark .bg-yellow-50,
+.dark .bg-yellow-50 * {
+  color: #fde68a !important;
 }
