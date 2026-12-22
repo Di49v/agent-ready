@@ -19,8 +19,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Quick global dark-mode mapping for unstyled light surfaces */
-/* Complete dark-mode surface & text mapping */
+/* Global dark mode theme mapping for surfaces, borders, and text */
 .dark body ,
 .dark main,
 .dark section{
@@ -28,8 +27,7 @@ body {
   color: #f8fafc;
 }
 
-/* Backgrounds: white, soft grays, and light violet tints */
-/* Force all remaining light boxes/cards/tabs dark */
+/* Dark mode surface overrides for cards, panels, and light backgrounds */
 .dark .bg-white,
 .dark [class*="bg-white/"],
 .dark .bg-\[\#F8FAFC\],
@@ -131,15 +129,6 @@ body {
 .dark .text-slate-500,
 .dark .text-slate-400 {
   color: #94a3b8;
-}
-
-/* Inputs & textareas */
-.dark input,
-.dark textarea,
-.dark select {
-  background-color: #0f172a;
-  color: #f8fafc;
-  border-color: #334155;
 }
 
 /* Inputs & textareas */
