@@ -20,17 +20,6 @@ export const metadata: Metadata = {
     "Pre-browsing Purchase Brief locks, deterministic checkout verification, staging stress tests, and correlated audit timelines.",
 };
 
-// export default function RootLayout({ children }: { children: React.ReactNode }) {
-//   return (
-//     <html lang="en" className={`${jakarta.variable} ${jetbrains.variable}`}>
-//       <body className="min-h-screen bg-white text-slate-900 antialiased">
-//         <Navbar />
-//         <main>{children}</main>
-//       </body>
-//     </html>
-//   );
-// }
-
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html
