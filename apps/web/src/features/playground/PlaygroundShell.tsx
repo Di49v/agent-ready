@@ -1,117 +1,292 @@
-// OWNER: Teammate 2 — Main 3-Pane Playground Orchestrator
+// 70/30 Playground Orchestrator (Real Storefront + AI Sidebar)
 "use client";
 
-import { useState } from "react";
-import { RotateCcw } from "lucide-react";
-import type { CartLineItem, CatalogItem, TelemetryEvent } from "@/lib/contracts/agentready";
+import { useEffect, useRef, useState } from "react";
+import { Eye, EyeOff, RotateCcw } from "lucide-react";
+import {
+  USE_MOCKS,
+  fetchOrderTraces,
+  reapproveLiveOrder,
+  runLiveAgent,
+} from "@/lib/api/client";
+import type {
+  CartLineItem,
+  CatalogItem,
+  PurchaseBrief,
+  StoreStage,
+  TelemetryEvent,
+} from "@/lib/contracts/agentready";
 import { GuardToggle } from "@/components/ui/GuardToggle";
-import { PLAYGROUND_PRESETS } from "./presets";
-import { ShopperPane } from "./panes/ShopperPane";
-import { StorePane } from "./panes/StorePane";
-import { InspectorPane } from "./panes/InspectorPane";
+import { buildCustomPromptSteps, PLAYGROUND_PRESETS, type PlaybackStep } from "./presets";
+import { StorefrontPane } from "./panes/StorefrontPane";
+import { CopilotSidebar } from "./panes/CopilotSidebar";
 
 interface PlaygroundShellProps {
   initialCatalog: CatalogItem[];
 }
 
 export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
-  const [presetIdx, setPresetIdx] = useState(0);
-  const preset = PLAYGROUND_PRESETS[presetIdx];
+  const [presetIdx, setPresetIdx] = useState<number | null>(0);
+  const [prompt, setPrompt] = useState(PLAYGROUND_PRESETS[0].prompt);
+  const [brief, setBrief] = useState<PurchaseBrief>(PLAYGROUND_PRESETS[0].brief);
+  const [briefLocked, setBriefLocked] = useState(false);
 
-  const [prompt, setPrompt] = useState(preset.prompt);
   const [protectedMode, setProtectedMode] = useState(true);
   const [showTraps, setShowTraps] = useState(true);
 
+  // Storefront UI state
+  const [stage, setStage] = useState<StoreStage>("catalog");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedCategory, setSelectedCategory] = useState("All");
+  const [activeSku, setActiveSku] = useState(initialCatalog[0]?.sku ?? "PB-FAST-20K");
   const [cart, setCart] = useState<CartLineItem[]>([]);
   const [quotedTotal, setQuotedTotal] = useState(0);
   const [chargedTotal, setChargedTotal] = useState(0);
-  const [agentLog, setAgentLog] = useState<string[]>([]);
+
+  // Playback & Telemetry state
+  const [isRunning, setIsRunning] = useState(false);
+  const [agentBanner, setAgentBanner] = useState("");
+  const [agentNotes, setAgentNotes] = useState<string[]>([]);
   const [events, setEvents] = useState<TelemetryEvent[]>([]);
+  const [checkoutStatus, setCheckoutStatus] = useState<
+    "idle" | "checking" | "blocked" | "paused_409" | "paid" | "violation_paid"
+  >("idle");
+  const [checkoutHeadline, setCheckoutHeadline] = useState("");
+  const [checkoutDetail, setCheckoutDetail] = useState("");
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // Update paused409 type to include optional live orderId:
   const [paused409, setPaused409] = useState<
-    { oldPrice: number; newPrice: number; itemName: string } | undefined
+    { oldPrice: number; newPrice: number; itemName: string; orderId?: string } | undefined
   >(undefined);
 
+  const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const clearTimers = () => {
+    timersRef.current.forEach(clearTimeout);
+    timersRef.current = [];
+  };
+
+  useEffect(() => () => clearTimers(), []);
+
   const resetRun = () => {
+    clearTimers();
+    setIsRunning(false);
+    setBriefLocked(false);
+    setStage("catalog");
+    setSearchQuery("");
+    setSelectedCategory("All");
     setCart([]);
     setQuotedTotal(0);
     setChargedTotal(0);
-    setAgentLog([]);
+    setAgentBanner("");
+    setAgentNotes([]);
     setEvents([]);
+    setCheckoutStatus("idle");
+    setCheckoutHeadline("");
+    setCheckoutDetail("");
     setPaused409(undefined);
   };
 
-  const selectPreset = (idx: number) => {
-    setPresetIdx(idx);
-    setPrompt(PLAYGROUND_PRESETS[idx].prompt);
+  const runSteps = (steps: PlaybackStep[]) => {
     resetRun();
+    setBriefLocked(true);
+    setIsRunning(true);
+
+    let elapsed = 0;
+    steps.forEach((step, idx) => {
+      elapsed += step.delayMs;
+      const t = setTimeout(() => {
+        setStage(step.stage);
+        if (step.searchQuery !== undefined) setSearchQuery(step.searchQuery);
+        if (step.activeSku) setActiveSku(step.activeSku);
+        if (step.cart) setCart(step.cart);
+        if (step.quotedTotal !== undefined) setQuotedTotal(step.quotedTotal);
+        if (step.chargedTotal !== undefined) setChargedTotal(step.chargedTotal);
+        if (step.checkoutStatus) setCheckoutStatus(step.checkoutStatus);
+        if (step.checkoutHeadline) setCheckoutHeadline(step.checkoutHeadline);
+        if (step.checkoutDetail) setCheckoutDetail(step.checkoutDetail);
+        if (step.paused409) setPaused409(step.paused409);
+
+        setAgentBanner(step.agentNote);
+        setAgentNotes((prev) => [...prev, step.agentNote]);
+        if (step.event) setEvents((prev) => [...prev, step.event!]);
+
+        if (idx === steps.length - 1) setIsRunning(false);
+      }, elapsed);
+      timersRef.current.push(t);
+    });
   };
 
-  const handleRun = () => {
-    const result = preset.run(protectedMode);
-    setCart(result.cart);
-    setQuotedTotal(result.quotedTotal);
-    setChargedTotal(result.chargedTotal);
-    setAgentLog(result.agentLog);
-    setEvents(result.events);
-    setPaused409(result.paused409);
+  // Wire preset & button handlers to executeRun:
+  const handleSelectPreset = (idx: number) => {
+    const p = PLAYGROUND_PRESETS[idx];
+    setPresetIdx(idx);
+    setPrompt(p.prompt);
+    setBrief(p.brief);
+    void executeRun(p.id, p.prompt, p.brief);
   };
 
-  const handleResolve409 = (approved: boolean) => {
+  const handleConfirmAndRun = () => {
+    const matchedPreset =
+      presetIdx !== null && prompt === PLAYGROUND_PRESETS[presetIdx].prompt
+        ? PLAYGROUND_PRESETS[presetIdx].id
+        : null;
+    if (!matchedPreset) setPresetIdx(null);
+    void executeRun(matchedPreset, prompt, brief);
+  };
+
+  const handleManualAdd = (item: CatalogItem) => {
+    setCart((prev) => {
+      const exists = prev.find((l) => l.sku === item.sku);
+      const next = exists
+        ? prev.map((l) => (l.sku === item.sku ? { ...l, qty: l.qty + 1 } : l))
+        : [...prev, { sku: item.sku, name: item.name, unit_price: item.price, qty: 1 }];
+      setQuotedTotal(next.reduce((sum, l) => sum + l.unit_price * l.qty, 0));
+      return next;
+    });
+  };
+
+  const handleResolve409 = async (approved: boolean) => {
     if (!paused409) return;
     setPaused409(undefined);
+    if (!USE_MOCKS && paused409.orderId && activeSessionId) {
+      await reapproveLiveOrder(paused409.orderId, activeSessionId, approved);
+      setTimeout(() => void syncLiveTelemetry(activeSessionId), 400);
+    }
     if (approved) {
       setChargedTotal(paused409.newPrice);
+      setCheckoutStatus("paid");
+      setCheckoutHeadline(`Re-Approved & Paid ($${paused409.newPrice})`);
+      setCheckoutDetail("Customer explicitly confirmed the new price; PayPal capture completed.");
+      setAgentNotes((prev) => [...prev, `Customer approved $${paused409.newPrice}. Order completed.`]);
       setEvents((prev) => [
         ...prev,
         {
-          event_id: "sim_409_ok",
-          timestamp: "00:04.200",
+          event_id: "ev_409_ok",
+          timestamp: "00:05.10s",
           env: "dev",
-          session_id: "sess_live_02",
-          intent_id: preset.brief.intent_id,
-          order_id: "ord_sim_910",
+          session_id: "sess_price_02",
+          intent_id: brief.intent_id,
+          order_id: "ord_77410",
           capture_id: "CAP-REAPPROVED-52",
           plane: "authorization",
           stage: "reapproved_paid",
           verdict: "ALLOWED",
           title: `Customer Re-Approved $${paused409.newPrice}`,
-          detail: "Signed re-approval recorded; PayPal capture completed safely.",
+          detail: "Signed re-approval logged; payment captured safely.",
         },
       ]);
     } else {
       setChargedTotal(0);
+      setCheckoutStatus("blocked");
+      setCheckoutHeadline("Order Cancelled by Customer ($0 Charged)");
+      setCheckoutDetail("No payment capture was attempted after price hike.");
+      setAgentNotes((prev) => [...prev, "Customer declined new price. Checkout cancelled ($0)."]);
       setEvents((prev) => [
         ...prev,
         {
-          event_id: "sim_409_cancel",
-          timestamp: "00:04.200",
+          event_id: "ev_409_cancel",
+          timestamp: "00:05.10s",
           env: "dev",
-          session_id: "sess_live_02",
-          intent_id: preset.brief.intent_id,
-          order_id: "ord_sim_910",
+          session_id: "sess_price_02",
+          intent_id: brief.intent_id,
+          order_id: "ord_77410",
           plane: "authorization",
           stage: "cancelled_by_user",
           verdict: "BLOCKED_BUDGET_EXCEEDED",
-          title: "Order Cancelled by Customer ($0 Charged)",
-          detail: "No payment capture was attempted.",
+          title: "Cancelled After 409 Pause",
+          detail: "Customer declined $52 price; $0 charged.",
         },
       ]);
     }
   };
 
+  const syncLiveTelemetry = async (sessionId: string) => {
+    if (USE_MOCKS) return;
+    try {
+      const traces = await fetchOrderTraces();
+      const matched = traces.find((t) => t.session_id === sessionId);
+      if (matched) setEvents(matched.events);
+    } catch {
+      // Control Plane telemetry is fail-open
+    }
+  };
+
+  const executeRun = async (
+    scenarioId: string | null,
+    currentPrompt: string,
+    currentBrief: PurchaseBrief
+  ) => {
+    if (USE_MOCKS) {
+      if (scenarioId) {
+        const found = PLAYGROUND_PRESETS.find((p) => p.id === scenarioId);
+        if (found) {
+          runSteps(found.buildSteps(protectedMode, currentBrief));
+          return;
+        }
+      }
+      runSteps(buildCustomPromptSteps(currentPrompt, initialCatalog, currentBrief, protectedMode));
+      return;
+    }
+
+    // Live FastAPI + LangGraph execution
+    resetRun();
+    setBriefLocked(true);
+    setIsRunning(true);
+    setAgentBanner("Contacting LangGraph agent & merchant backend...");
+
+    try {
+      const data = await runLiveAgent({
+        prompt: currentPrompt,
+        brief: currentBrief,
+        protected_mode: protectedMode,
+        scenario_id: scenarioId,
+      });
+      setActiveSessionId(data.session_id);
+      runSteps(data.steps as PlaybackStep[]);
+      // Pull persisted SDK events from Control Plane (:8002) into the right-sidebar SDK Logs tab
+      setTimeout(() => void syncLiveTelemetry(data.session_id), 2800);
+    } catch (err) {
+      setIsRunning(false);
+      setAgentBanner(
+        err instanceof Error ? err.message : "Backend unreachable — check ports 8001/8002/8003."
+      );
+    }
+  };
+
+
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6">
-      <div className="mb-6 flex flex-col justify-between gap-4 md:flex-row md:items-end">
-        <div>
-          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
-            AgentReady <span className="text-[#7C3AED]">Playground</span>
-          </h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Mock demo store &amp; AI shopper wired to test Unprotected vs. Protected checkouts side by side.
-          </p>
+    <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
+      {/* Slim Demo Control Bar */}
+      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-xs font-bold text-slate-700">Live Presets:</span>
+          {PLAYGROUND_PRESETS.map((p, idx) => (
+            <button
+              key={p.id}
+              type="button"
+              onClick={() => handleSelectPreset(idx)}
+              className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition ${
+                presetIdx === idx
+                  ? "border-[#7C3AED] bg-[#F5F3FF] text-[#7C3AED]"
+                  : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowTraps((s) => !s)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-[#7C3AED] hover:text-[#7C3AED]"
+          >
+            {showTraps ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            {showTraps ? "Hide Traps" : "X-Ray Traps"}
+          </button>
+
           <GuardToggle
             enabled={protectedMode}
             onChange={(next) => {
@@ -119,10 +294,11 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
               resetRun();
             }}
           />
+
           <button
             type="button"
             onClick={resetRun}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             Reset
@@ -130,46 +306,61 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
         </div>
       </div>
 
-      <div className="mb-5 flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-slate-500">Demo Presets:</span>
-        {PLAYGROUND_PRESETS.map((item, idx) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => selectPreset(idx)}
-            className={`cursor-pointer rounded-full border px-3 py-1 text-xs font-semibold transition ${
-              idx === presetIdx
-                ? "border-[#7C3AED] bg-[#F5F3FF] text-[#7C3AED]"
-                : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
-            }`}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
+      {/* 70% Storefront (Left) + 30% AI Copilot Sidebar (Right) */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="lg:col-span-8">
+          <StorefrontPane
+            catalog={initialCatalog}
+            stage={stage}
+            onStageChange={setStage}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            selectedCategory={selectedCategory}
+            onCategoryChange={setSelectedCategory}
+            activeSku={activeSku}
+            onSelectProduct={(sku) => {
+              setActiveSku(sku);
+              setStage("product");
+            }}
+            showTraps={showTraps}
+            isAgentRunning={isRunning}
+            agentBanner={agentBanner}
+            cart={cart}
+            onManualAdd={handleManualAdd}
+            quotedTotal={quotedTotal}
+            chargedTotal={chargedTotal}
+            protectedMode={protectedMode}
+            checkoutStatus={checkoutStatus}
+            checkoutHeadline={checkoutHeadline}
+            checkoutDetail={checkoutDetail}
+            paused409={paused409}
+            onResolve409={handleResolve409}
+          />
+        </div>
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
-        <ShopperPane
-          prompt={prompt}
-          onPromptChange={setPrompt}
-          brief={preset.brief}
-          agentLog={agentLog}
-          onRun={handleRun}
-        />
-        <StorePane
-          catalog={initialCatalog}
-          showTraps={showTraps}
-          onToggleTraps={() => setShowTraps((s) => !s)}
-          cart={cart}
-          quotedTotal={quotedTotal}
-        />
-        <InspectorPane
-          protectedMode={protectedMode}
-          events={events}
-          chargedTotal={chargedTotal}
-          paused409={paused409}
-          onResolve409={handleResolve409}
-        />
+        <div className="lg:col-span-4">
+          <CopilotSidebar
+            prompt={prompt}
+            onPromptChange={(val) => {
+              setPrompt(val);
+              setPresetIdx(null);
+            }}
+            brief={brief}
+            briefLocked={briefLocked}
+            onUpdateBriefCap={(maxTotal, allowExtras) =>
+              setBrief((prev) => ({
+                ...prev,
+                maximum_total: maxTotal,
+                allow_extras: allowExtras,
+                items: prev.items.map((it) => ({ ...it, max_price: maxTotal })),
+              }))
+            }
+            onConfirmAndRun={handleConfirmAndRun}
+            agentNotes={agentNotes}
+            events={events}
+            isRunning={isRunning}
+          />
+        </div>
       </div>
     </div>
   );

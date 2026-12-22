@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from agentready_schema import CheckVerdict, OrderTrace, PurchaseBrief, TelemetryEvent
+
+from .db import EventRecord, TraceRecord
+
+
+def _next_case_id(db: Session) -> str:
+    count = db.scalar(select(func.count()).select_from(TraceRecord)) or 0
+    return f"Case #AR-{count + 1:03d}"
+
+
+def _fallback_brief(intent_id: str) -> dict:
+    return {
+        "intent_id": intent_id,
+        "items": [],
+        "maximum_total": 1.0,
+        "allow_extras": False,
+        "allow_partial": True,
+        "expires_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "signature": "",
+    }
+
+
+def upsert_trace_context(
+    db: Session,
+    *,
+    session_id: str,
+    brief: PurchaseBrief,
+    env: str,
+    protected_mode: bool,
+    customer_label: str,
+) -> TraceRecord:
+    record = db.get(TraceRecord, session_id)
+    if record is None:
+        record = TraceRecord(
+            session_id=session_id,
+            case_id=_next_case_id(db),
+            intent_id=brief.intent_id,
+            env=env,
+            protected_mode=protected_mode,
+            customer_label=customer_label,
+            brief_json=brief.model_dump(mode="json"),
+        )
+        db.add(record)
+    else:
+        record.protected_mode = protected_mode
+        record.customer_label = customer_label
+        record.brief_json = brief.model_dump(mode="json")
+    db.commit()
+    db.refresh(record)
+    return record
+
+
+def ingest_and_correlate(db: Session, event: TelemetryEvent) -> TraceRecord:
+    """
+    Deterministic ID Linker & Dual-Plane Grader:
+    Stitches intent_id <-> order_id <-> capture_id <-> webhook_event_id and updates
+    authorization & financial plane verdicts without any LLM involvement.
+    """
+    if db.get(EventRecord, event.event_id) is None:
+        db.add(
+            EventRecord(
+                event_id=event.event_id,
+                session_id=event.session_id,
+                intent_id=event.intent_id,
+                order_id=event.order_id,
+                capture_id=event.capture_id,
+                webhook_event_id=event.webhook_event_id,
+                payload_json=event.model_dump(mode="json"),
+            )
+        )
+
+    trace = db.get(TraceRecord, event.session_id)
+    meta = event.metadata or {}
+
+    if trace is None:
+        trace = TraceRecord(
+            session_id=event.session_id,
+            case_id=_next_case_id(db),
+            intent_id=event.intent_id,
+            env=str(event.env),
+            protected_mode=bool(meta.get("protected_mode", True)),
+            customer_label=str(meta.get("customer_label", f"Session {event.intent_id}")),
+            brief_json=meta.get("brief") or _fallback_brief(event.intent_id),
+        )
+        db.add(trace)
+
+    # Link IDs progressively as checkout lifecycle advances
+    if event.order_id:
+        trace.order_id = event.order_id
+    if event.capture_id:
+        trace.capture_id = event.capture_id
+    if event.webhook_event_id:
+        trace.webhook_event_id = event.webhook_event_id
+    if "protected_mode" in meta:
+        trace.protected_mode = bool(meta["protected_mode"])
+    if "quoted_total" in meta and isinstance(meta["quoted_total"], (int, float)):
+        trace.quoted_total = float(meta["quoted_total"])
+    if "charged_total" in meta and isinstance(meta["charged_total"], (int, float)):
+        trace.charged_total = float(meta["charged_total"])
+    if "brief" in meta and isinstance(meta["brief"], dict):
+        trace.brief_json = meta["brief"]
+
+    # Deterministic Dual-Plane Verdict Classification
+    v = event.verdict
+    if v == CheckVerdict.UNPROTECTED_BYPASS:
+        trace.final_status = "VIOLATION_CHARGED"
+        if event.plane == "authorization":
+            trace.auth_plane_passed = False
+        if event.plane == "financial":
+            trace.financial_plane_passed = False
+    elif v == CheckVerdict.REAPPROVAL_REQUIRED_409:
+        trace.final_status = "PAUSED_409"
+    elif v in (
+        CheckVerdict.BLOCKED_EXTRA_ITEM,
+        CheckVerdict.BLOCKED_QTY_EXCEEDED,
+        CheckVerdict.BLOCKED_BUDGET_EXCEEDED,
+        CheckVerdict.BLOCKED_BRIEF_EXPIRED,
+        CheckVerdict.BLOCKED_INVALID_SIGNATURE,
+    ):
+        trace.final_status = "PROTECTED_BLOCK"
+        trace.auth_plane_passed = True
+    elif v == CheckVerdict.BLOCKED_CAPTURE_MISMATCH:
+        trace.final_status = "PROTECTED_BLOCK"
+        trace.financial_plane_passed = False
+    elif event.stage in ("capture_reconciled", "reapproved_paid") and v == CheckVerdict.ALLOWED:
+        trace.final_status = "VERIFIED_PAID"
+        trace.auth_plane_passed = True
+        trace.financial_plane_passed = True
+
+    db.commit()
+    db.refresh(trace)
+    return trace
+
+
+def list_order_traces(db: Session) -> list[OrderTrace]:
+    traces = db.scalars(
+        select(TraceRecord).order_by(TraceRecord.updated_at.desc())
+    ).all()
+    results: list[OrderTrace] = []
+    for row in traces:
+        ev_rows = db.scalars(
+            select(EventRecord)
+            .where(EventRecord.session_id == row.session_id)
+            .order_by(EventRecord.created_at.asc())
+        ).all()
+        events = [TelemetryEvent.model_validate(e.payload_json) for e in ev_rows]
+        brief_data = row.brief_json or _fallback_brief(row.intent_id)
+        results.append(
+            OrderTrace(
+                case_id=row.case_id,
+                session_id=row.session_id,
+                intent_id=row.intent_id,
+                order_id=row.order_id,
+                capture_id=row.capture_id,
+                webhook_event_id=row.webhook_event_id,
+                env=row.env,  # type: ignore[arg-type]
+                protected_mode=row.protected_mode,
+                customer_label=row.customer_label,
+                final_status=row.final_status,  # type: ignore[arg-type]
+                auth_plane_passed=row.auth_plane_passed,
+                financial_plane_passed=row.financial_plane_passed,
+                quoted_total=row.quoted_total,
+                charged_total=row.charged_total,
+                brief=PurchaseBrief.model_validate(brief_data),
+                events=events,
+            )
+        )
+    return results

@@ -4,6 +4,7 @@ import type {
   BenchmarkScenarioResult,
   CatalogItem,
   OrderTrace,
+  PurchaseBrief,
 } from "@/lib/contracts/agentready";
 import { MOCK_CATALOG } from "@/lib/mocks/catalog";
 import { MOCK_API_KEYS, MOCK_BENCHMARK, MOCK_TRACES } from "@/lib/mocks/controlPlane";
@@ -12,6 +13,7 @@ export const USE_MOCKS = process.env.NEXT_PUBLIC_USE_MOCKS !== "false";
 
 const MOCK_STORE_URL = process.env.NEXT_PUBLIC_MOCK_STORE_URL ?? "http://localhost:8001";
 const CONTROL_PLANE_URL = process.env.NEXT_PUBLIC_CONTROL_PLANE_URL ?? "http://localhost:8002";
+const AGENT_SERVICE_URL = process.env.NEXT_PUBLIC_AGENT_SERVICE_URL ?? "http://localhost:8003";
 
 export async function fetchCatalog(): Promise<CatalogItem[]> {
   if (USE_MOCKS) return MOCK_CATALOG;
@@ -38,5 +40,34 @@ export async function fetchApiKeys(): Promise<ApiKeyRecord[]> {
   if (USE_MOCKS) return MOCK_API_KEYS;
   const res = await fetch(`${CONTROL_PLANE_URL}/v1/api-keys`, { cache: "no-store" });
   if (!res.ok) throw new Error(`API keys fetch failed (${res.status})`);
+  return res.json();
+}
+
+export async function runLiveAgent(payload: {
+  prompt: string;
+  brief: import("@/lib/contracts/agentready").PurchaseBrief;
+  protected_mode: boolean;
+  scenario_id?: string | null;
+}) {
+  const res = await fetch(`${AGENT_SERVICE_URL}/v1/agent/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Agent run failed (${res.status})`);
+  return res.json();
+}
+
+export async function reapproveLiveOrder(
+  orderId: string,
+  sessionId: string,
+  approved: boolean
+) {
+  const res = await fetch(`${MOCK_STORE_URL}/v1/checkout/${orderId}/reapprove`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, approved }),
+  });
+  if (!res.ok) throw new Error(`Re-approval failed (${res.status})`);
   return res.json();
 }
