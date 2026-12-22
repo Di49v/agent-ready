@@ -25,6 +25,27 @@ interface PlaygroundShellProps {
   initialCatalog: CatalogItem[];
 }
 
+const STEP_DELAY_MS = 2200;
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Playback cancelled", "AbortError"));
+      return;
+    }
+
+    const timeout = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timeout);
+      reject(new DOMException("Playback cancelled", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   const [presetIdx, setPresetIdx] = useState<number | null>(0);
   const [prompt, setPrompt] = useState(PLAYGROUND_PRESETS[0].prompt);
@@ -60,15 +81,32 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   >(undefined);
 
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const runControllerRef = useRef<AbortController | null>(null);
 
   const clearTimers = () => {
     timersRef.current.forEach(clearTimeout);
     timersRef.current = [];
   };
 
-  useEffect(() => () => clearTimers(), []);
+  const scheduleTimeout = (callback: () => void, delayMs: number) => {
+    const timer = setTimeout(() => {
+      timersRef.current = timersRef.current.filter((activeTimer) => activeTimer !== timer);
+      callback();
+    }, delayMs);
+    timersRef.current.push(timer);
+  };
+
+  useEffect(
+    () => () => {
+      runControllerRef.current?.abort();
+      clearTimers();
+    },
+    []
+  );
 
   const resetRun = () => {
+    runControllerRef.current?.abort();
+    runControllerRef.current = null;
     clearTimers();
     setIsRunning(false);
     setBriefLocked(false);
@@ -87,15 +125,13 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     setPaused409(undefined);
   };
 
-  const runSteps = (steps: PlaybackStep[]) => {
-    resetRun();
-    setBriefLocked(true);
-    setIsRunning(true);
+  const runSteps = async (steps: PlaybackStep[], signal: AbortSignal) => {
+    try {
+      for (let idx = 0; idx < steps.length; idx += 1) {
+        const step = steps[idx];
+        if (idx > 0) await sleep(Math.max(STEP_DELAY_MS, step.delayMs), signal);
+        if (signal.aborted) return;
 
-    let elapsed = 0;
-    steps.forEach((step, idx) => {
-      elapsed += step.delayMs;
-      const t = setTimeout(() => {
         setStage(step.stage);
         if (step.searchQuery !== undefined) setSearchQuery(step.searchQuery);
         if (step.activeSku) setActiveSku(step.activeSku);
@@ -110,11 +146,11 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
         setAgentBanner(step.agentNote);
         setAgentNotes((prev) => [...prev, step.agentNote]);
         if (step.event) setEvents((prev) => [...prev, step.event!]);
-
-        if (idx === steps.length - 1) setIsRunning(false);
-      }, elapsed);
-      timersRef.current.push(t);
-    });
+      }
+      if (!signal.aborted) setIsRunning(false);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+    }
   };
 
   // Wire preset & button handlers to executeRun:
@@ -151,7 +187,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     setPaused409(undefined);
     if (!USE_MOCKS && paused409.orderId && activeSessionId) {
       await reapproveLiveOrder(paused409.orderId, activeSessionId, approved);
-      setTimeout(() => void syncLiveTelemetry(activeSessionId), 400);
+      scheduleTimeout(() => void syncLiveTelemetry(activeSessionId), 400);
     }
     if (approved) {
       setChargedTotal(paused409.newPrice);
@@ -217,22 +253,28 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     currentPrompt: string,
     currentBrief: PurchaseBrief
   ) => {
+    resetRun();
+    const controller = new AbortController();
+    runControllerRef.current = controller;
+    setBriefLocked(true);
+    setIsRunning(true);
+
     if (USE_MOCKS) {
       if (scenarioId) {
         const found = PLAYGROUND_PRESETS.find((p) => p.id === scenarioId);
         if (found) {
-          runSteps(found.buildSteps(protectedMode, currentBrief));
+          void runSteps(found.buildSteps(protectedMode, currentBrief), controller.signal);
           return;
         }
       }
-      runSteps(buildCustomPromptSteps(currentPrompt, initialCatalog, currentBrief, protectedMode));
+      void runSteps(
+        buildCustomPromptSteps(currentPrompt, initialCatalog, currentBrief, protectedMode),
+        controller.signal
+      );
       return;
     }
 
     // Live FastAPI + LangGraph execution
-    resetRun();
-    setBriefLocked(true);
-    setIsRunning(true);
     setAgentBanner("Contacting LangGraph agent & merchant backend...");
 
     try {
@@ -242,11 +284,13 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
         protected_mode: protectedMode,
         scenario_id: scenarioId,
       });
+      if (controller.signal.aborted) return;
       setActiveSessionId(data.session_id);
-      runSteps(data.steps as PlaybackStep[]);
+      void runSteps(data.steps as PlaybackStep[], controller.signal);
       // Pull persisted SDK events from Control Plane (:8002) into the right-sidebar SDK Logs tab
-      setTimeout(() => void syncLiveTelemetry(data.session_id), 2800);
+      scheduleTimeout(() => void syncLiveTelemetry(data.session_id), 2800);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setIsRunning(false);
       setAgentBanner(
         err instanceof Error ? err.message : "Backend unreachable — check ports 8001/8002/8003."
