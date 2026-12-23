@@ -12,6 +12,7 @@ resolution-markers = [
 members = [
     "agentready-agent-service",
     "agentready-control-plane",
+    "agentready-gateway",
     "agentready-mock-store",
     "agentready-runtime-sdk",
     "agentready-schema",
@@ -70,6 +71,11 @@ requires-dist = [
     { name = "sqlalchemy", specifier = ">=2.1.10" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.58.0" },
 ]
+
+[[package]]
+name = "agentready-gateway"
+version = "0.1.0"
+source = { editable = "apps/gateway" }
 
 [[package]]
 name = "agentready-mock-store"

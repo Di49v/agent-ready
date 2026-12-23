@@ -6,11 +6,15 @@ members = [
     "apps/mock-store",
     "apps/control-plane",
     "apps/agent-service",
+    "apps/gateway",
 ]
 
 [tool.uv.sources]
 agentready-schema = { workspace = true }
 agentready-runtime-sdk = { workspace = true }
+agentready-mock-store = { workspace = true }
+agentready-control-plane = { workspace = true }
+agentready-agent-service = { workspace = true }
 
 [dependency-groups]
 dev = [

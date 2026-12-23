@@ -20,6 +20,8 @@ from agentready_schema import (
 from .correlator import ingest_and_correlate, list_order_traces, upsert_trace_context
 from .db import BenchmarkRunRecord, EventRecord, SessionLocal, TraceRecord, init_db
 
+import os
+
 load_dotenv()
 
 
@@ -35,9 +37,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    ).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

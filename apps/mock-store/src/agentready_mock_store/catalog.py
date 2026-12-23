@@ -163,7 +163,7 @@ class StoreCatalogDB:
         self.reset()
 
     def reset(self) -> None:
-        self._items = {item.sku: deepcopy(item) for item in SEED_CATALOG}
+        self._items = {item.sku: item.model_copy(deep=True) for item in SEED_CATALOG}
 
     def list_items(self) -> list[CatalogItem]:
         return list(self._items.values())

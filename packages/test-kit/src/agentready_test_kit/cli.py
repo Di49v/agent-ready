@@ -46,13 +46,14 @@ def run_test(
 
 @app.command("benchmark")
 def run_benchmark(
-    compare: list[str] = typer.Option(["off", "on"], help="Modes to compare"),
+    compare: str = typer.Option("off,on", help="Comma-separated modes to compare (e.g. off,on)"),
     seed: int = typer.Option(42, help="Deterministic RNG seed"),
     store_url: str = typer.Option("http://localhost:8001", help="Staging store base URL"),
     control_plane_url: str = typer.Option("http://localhost:8002", help="Control Plane URL to upload report"),
 ):
     """Run full Unprotected vs. Protected A/B comparison and push results to Control Plane."""
-    console.print(f"[bold purple]Benchmarking modes={compare} against {store_url}[/bold purple]")
+    modes = [m.strip() for m in compare.split(",") if m.strip()]
+    console.print(f"[bold purple]Benchmarking modes={modes} against {store_url}[/bold purple]")
     results = run_benchmark_comparison(store_url, control_plane_url, seed=seed)
     _render_table(results, seed)
     attacks = [r for r in results if r.category != "clean_control"]
