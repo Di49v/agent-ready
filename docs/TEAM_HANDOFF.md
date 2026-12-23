@@ -31,13 +31,13 @@ agentready/
 │   └── test-kit/src/agentready_test_kit/  # Staging CLI (`uv run agentready benchmark`)
 │
 ├── apps/
-│   ├── mock-store/                        # FastAPI (:8001) — NovaMart catalog, SDK middleware, payment rail
+│   ├── mock-store/                        # FastAPI (:8000/store) — NovaMart catalog, SDK middleware, payment rail
 │   │   └── src/agentready_mock_store/
 │   │       ├── catalog.py                 # Authoritative StoreCatalogDB + SEED_CATALOG
 │   │       ├── payment.py                 # LocalPaymentSimulator + PayPalSandboxRail
 │   │       └── main.py                    # REST endpoints (/v1/catalog, /v1/sessions, /v1/checkout, etc.)
-│   ├── control-plane/                     # FastAPI (:8002) — Async event ingestion, ID correlator, SQLAlchemy DB
-│   ├── agent-service/                     # FastAPI (:8003) — LangGraph shopping agent
+│   ├── control-plane/                     # FastAPI (:8000/control-plane) — Async event ingestion, ID correlator, SQLAlchemy DB
+│   ├── agent-service/                     # FastAPI (:8000/agent) — LangGraph shopping agent
 │   └── web/                               # Next.js (:3000) — Landing/Pricing, 70/30 Playground, Dashboard, Docs
 │       └── src/
 │           ├── lib/contracts/agentready.ts # Mirrors packages/schema (keep in sync!)
@@ -144,7 +144,7 @@ ENABLE_CHANNEL3_FALLBACK=true
     5. **Optional Sync for Mock Mode:** Add a `--export-frontend` flag or keep `apps/web/src/lib/mocks/catalog.ts` updated with ~16–20 featured items so frontend-only teammates also see real images.
 - **Acceptance Criteria:**
     - Running `uv run python scripts/seed_catalog_channel3.py` generates valid `seed_catalog.json` with >= 50 products.
-    - `GET <http://localhost:8001/v1/catalog`> returns the 8 canonical SKUs + seeded Channel3 products.
+    - `GET <http://localhost:8000/store/v1/catalog`> returns the 8 canonical SKUs + seeded Channel3 products.
     - `uv run pytest packages/runtime-sdk/tests apps/mock-store/tests -v` still passes 100%.
 
 ### TASK 2 (Priority P0): Dynamic Channel3 Fallback for Unmatched Custom Prompts
@@ -216,7 +216,7 @@ Every teammate (and AI coding assistant) must run these checks before pushing:
 uv sync --all-packages
 uv run pytest packages/runtime-sdk/tests apps/mock-store/tests -v
 
-# 2. Live benchmark check (with :8001 and :8002 running)
+# 2. Live benchmark check (with :8000/store and :8000/control-plane running)
 uv run agentready benchmark --compare off on --seed 42
 
 # 3. Frontend typecheck, lint & production build

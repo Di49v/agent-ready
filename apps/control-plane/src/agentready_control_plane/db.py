@@ -3,8 +3,13 @@ from __future__ import annotations
 import os
 from datetime import datetime, timezone
 
+from dotenv import load_dotenv
 from sqlalchemy import Boolean, DateTime, Float, Integer, JSON, String, create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+# Load root .env before reading DATABASE_URL so standalone (:8000/control-plane) and gateway (:8000)
+# always connect to the exact same database.
+load_dotenv()
 
 
 def utc_now() -> datetime:
@@ -12,7 +17,7 @@ def utc_now() -> datetime:
 
 
 def get_database_url() -> str:
-    # Defaults to zero-setup local SQLite; set DATABASE_URL in .env for PostgreSQL
+    # Defaults to zero-setup local SQLite if DATABASE_URL is not configured.
     return os.getenv("CONTROL_PLANE_DB_URL") or os.getenv(
         "DATABASE_URL", "sqlite:///./control_plane.db"
     )
@@ -70,12 +75,21 @@ class BenchmarkRunRecord(Base):
 
 def build_engine(url: str | None = None):
     db_url = url or get_database_url()
+    # Normalize Supabase/Postgres URLs to the installed psycopg v3 driver.
     if db_url.startswith("postgres://"):
         db_url = db_url.replace("postgres://", "postgresql+psycopg://", 1)
     elif db_url.startswith("postgresql://"):
         db_url = db_url.replace("postgresql://", "postgresql+psycopg://", 1)
+
     connect_args = {"check_same_thread": False} if db_url.startswith("sqlite") else {}
-    return create_engine(db_url, connect_args=connect_args, pool_pre_ping=True, future=True)
+    return create_engine(
+        db_url,
+        connect_args=connect_args,
+        pool_pre_ping=True,
+        pool_recycle=300,
+        future=True,
+    )
+
 
 engine = build_engine()
 SessionLocal = sessionmaker(bind=engine, class_=Session, expire_on_commit=False)

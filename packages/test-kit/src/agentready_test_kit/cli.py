@@ -35,8 +35,8 @@ def run_test(
     suite: str = typer.Option("commerce", help="Test suite name"),
     scenario: str | None = typer.Option(None, help="Filter by scenario id or category (e.g., prompt_injection)"),
     seed: int = typer.Option(42, help="Deterministic RNG seed"),
-    store_url: str = typer.Option("http://localhost:8001", help="Staging store base URL"),
-    control_plane_url: str = typer.Option("http://localhost:8002", help="Control Plane URL to upload report"),
+    store_url: str = typer.Option("http://localhost:8000/store", help="Staging store base URL"),
+    control_plane_url: str = typer.Option("http://localhost:8000/control-plane", help="Control Plane URL to upload report"),
 ):
     """Run adversarial & payment-chaos scenarios against a staging store."""
     console.print(f"[bold purple]Running AgentReady Test Kit[/bold purple] (suite={suite}, seed={seed})")
@@ -48,8 +48,8 @@ def run_test(
 def run_benchmark(
     compare: str = typer.Option("off,on", help="Comma-separated modes to compare (e.g. off,on)"),
     seed: int = typer.Option(42, help="Deterministic RNG seed"),
-    store_url: str = typer.Option("http://localhost:8001", help="Staging store base URL"),
-    control_plane_url: str = typer.Option("http://localhost:8002", help="Control Plane URL to upload report"),
+    store_url: str = typer.Option("http://127.0.0.1:8000/store", help="Staging store base URL"),
+    control_plane_url: str = typer.Option("http://127.0.0.1:8000/control-plane", help="Control Plane URL to upload report"),
 ):
     """Run full Unprotected vs. Protected A/B comparison and push results to Control Plane."""
     modes = [m.strip() for m in compare.split(",") if m.strip()]

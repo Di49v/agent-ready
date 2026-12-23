@@ -57,9 +57,9 @@ pnpm install
 docker compose up -d
 
 # Run backend services in separate terminals
-uv run --package agentready-mock-store uvicorn agentready_mock_store.main:app --reload --port 8001
-uv run --package agentready-control-plane uvicorn agentready_control_plane.main:app --reload --port 8002
-uv run --package agentready-agent-service uvicorn agentready_agent_service.main:app --reload --port 8003
+uv run --package agentready-mock-store uvicorn agentready_mock_store.main:app --reload --port 8000/store
+uv run --package agentready-control-plane uvicorn agentready_control_plane.main:app --reload --port 8000/control-plane
+uv run --package agentready-agent-service uvicorn agentready_agent_service.main:app --reload --port 8000/agent
 
 ```
 

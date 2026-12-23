@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import os
 
+import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -13,7 +14,7 @@ from .graph import shopper_graph
 
 load_dotenv()
 
-MOCK_STORE_URL = os.getenv("MOCK_STORE_URL", "http://localhost:8001").rstrip("/")
+MOCK_STORE_URL = os.getenv("MOCK_STORE_URL", "http://localhost:8000/store").rstrip("/")
 
 app = FastAPI(title="AgentReady LangGraph Shopper Service", version="0.1.0")
 
@@ -48,16 +49,28 @@ def health():
 
 @app.post("/v1/agent/run")
 def run_agent(req: RunAgentRequest):
-    final_state = shopper_graph.invoke(
-        {
-            "prompt": req.prompt,
-            "brief": req.brief.model_dump(mode="json"),
-            "protected_mode": req.protected_mode,
-            "scenario_id": req.scenario_id,
-            "store_url": MOCK_STORE_URL,
-            "steps": [],
-        }
-    )
+    try:
+        final_state = shopper_graph.invoke(
+            {
+                "prompt": req.prompt,
+                "brief": req.brief.model_dump(mode="json"),
+                "protected_mode": req.protected_mode,
+                "scenario_id": req.scenario_id,
+                "store_url": MOCK_STORE_URL,
+                "steps": [],
+            }
+        )
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            status_code=exc.response.status_code,
+            detail=f"Mock store rejected request ({exc.response.status_code}): {exc.response.text}",
+        ) from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            status_code=502,
+            detail=f"Could not reach Mock Store at {MOCK_STORE_URL}: {exc}",
+        ) from exc
+
     return {
         "session_id": final_state["session_id"],
         "cart": final_state["cart"],

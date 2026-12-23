@@ -35,7 +35,7 @@ from .payment import build_payment_rail
 load_dotenv()
 
 SIGNING_SECRET = os.getenv("BRIEF_SIGNING_SECRET", "dev-change-me-32-byte-secret")
-CONTROL_PLANE_URL = os.getenv("CONTROL_PLANE_URL", "http://localhost:8002")
+CONTROL_PLANE_URL = os.getenv("CONTROL_PLANE_URL", "http://localhost:8000/control-plane")
 API_KEY = os.getenv("AGENTREADY_DEV_API_KEY", "ar_dev_local_key_001")
 ENV = Environment(os.getenv("AGENTREADY_ENV", "dev"))
 

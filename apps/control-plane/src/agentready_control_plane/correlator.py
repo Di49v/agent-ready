@@ -151,6 +151,7 @@ def list_order_traces(db: Session) -> list[OrderTrace]:
             .order_by(EventRecord.created_at.asc())
         ).all()
         events = [TelemetryEvent.model_validate(e.payload_json) for e in ev_rows]
+        events.sort(key=lambda ev: ev.timestamp)
         brief_data = row.brief_json or _fallback_brief(row.intent_id)
         results.append(
             OrderTrace(

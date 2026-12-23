@@ -252,34 +252,34 @@ cp apps/web/.env.local.example apps/web/.env.local`}
             </p>
             <div className="space-y-2">
               <CodeBlock
-                label="BASH · MOCK STORE · PORT 8001"
-                code="uv run --package agentready-mock-store uvicorn agentready_mock_store.main:app --reload --port 8001"
+                label="BASH · MOCK STORE · PORT 8000/store"
+                code="uv run --package agentready-mock-store uvicorn agentready_mock_store.main:app --reload --port 8000/store"
               />
               <p className="text-xs leading-5 text-slate-600">
                 <strong>What you should see:</strong> the Mock Store service
-                starts listening on <code className="font-mono">:8001</code>.
+                starts listening on <code className="font-mono">:8000/store</code>.
                 Keep this terminal open.
               </p>
             </div>
             <div className="space-y-2">
               <CodeBlock
-                label="BASH · CONTROL PLANE · PORT 8002"
-                code="uv run --package agentready-control-plane uvicorn agentready_control_plane.main:app --reload --port 8002"
+                label="BASH · CONTROL PLANE · PORT 8000/control-plane"
+                code="uv run --package agentready-control-plane uvicorn agentready_control_plane.main:app --reload --port 8000/control-plane"
               />
               <p className="text-xs leading-5 text-slate-600">
                 <strong>What you should see:</strong> the Control Plane starts
-                on <code className="font-mono">:8002</code>. Keep this terminal
+                on <code className="font-mono">:8000/control-plane</code>. Keep this terminal
                 open too.
               </p>
             </div>
             <div className="space-y-2">
               <CodeBlock
-                label="BASH · AGENT SERVICE · PORT 8003"
-                code="uv run --package agentready-agent-service uvicorn agentready_agent_service.main:app --reload --port 8003"
+                label="BASH · AGENT SERVICE · PORT 8000/agent"
+                code="uv run --package agentready-agent-service uvicorn agentready_agent_service.main:app --reload --port 8000/agent"
               />
               <p className="text-xs leading-5 text-slate-600">
                 <strong>What you should see:</strong> the Agent Service starts
-                on <code className="font-mono">:8003</code>.
+                on <code className="font-mono">:8000/agent</code>.
               </p>
             </div>
             <div className="space-y-2">
@@ -301,9 +301,9 @@ cp apps/web/.env.local.example apps/web/.env.local`}
           headers={["Component", "Local URL / scope", "What it is for"]}
           rows={[
             ["Web", "http://localhost:3000", "Docs, Playground, Dashboard, and merchant UI"],
-            ["Mock Store", "http://localhost:8001", "Catalog, sessions, checkout, and re-approval"],
-            ["Control Plane", "http://localhost:8002", "Events, traces, benchmarks, and API-key inventory"],
-            ["Agent Service", "http://localhost:8003", "Simulated shopper runs"],
+            ["Mock Store", "http://localhost:8000/store", "Catalog, sessions, checkout, and re-approval"],
+            ["Control Plane", "http://localhost:8000/control-plane", "Events, traces, benchmarks, and API-key inventory"],
+            ["Agent Service", "http://localhost:8000/agent", "Simulated shopper runs"],
             ["API key scopes", "dev / staging / live", "Choose the key scope for the environment you are using"],
           ]}
         />
@@ -623,11 +623,11 @@ function TestKit({ footer }: SectionProps) {
 
       <CodeBlock
         label="JSON · CONTRACT"
-        code={`POST http://localhost:8003/v1/agent/run
+        code={`POST http://localhost:8000/agent/v1/agent/run
 Request fields: prompt, brief, protected_mode, scenario_id (optional)
 Response: { agent_log, cart, checkout_result, events }
 
-GET http://localhost:8002/v1/benchmarks/latest
+GET http://localhost:8000/control-plane/v1/benchmarks/latest
 Response: BenchmarkScenarioResult[]`}
       />
 
@@ -653,15 +653,15 @@ function AuditContract({ footer }: SectionProps) {
       <DataTable
         headers={["Method & endpoint", "Service", "When you'd use it", "Contract response"]}
         rows={[
-          ["GET /v1/catalog", "Mock Store :8001", "Show the shopper available store products.", "CatalogItem[]"],
-          ["POST /v1/sessions", "Mock Store :8001", "Save the signed PurchaseBrief before browsing.", "{ session_id, intent_id, locked_at }"],
-          ["POST /v1/checkout", "Mock Store :8001", "Check the cart and store quote during checkout.", "{ order_id, verdict, quoted_total, charged_total, capture_id?, reapproval_required? }; HTTP 409 on price hike"],
-          ["POST /v1/checkout/{order_id}/reapprove", "Mock Store :8001", "Record the customer's decision after a price pause.", "{ order_id, verdict, charged_total, capture_id? }"],
-          ["POST /v1/events", "Control Plane :8002", "Send an audit event without waiting in the checkout path.", "{ accepted: true }"],
-          ["GET /v1/traces", "Control Plane :8002", "Follow a purchase across related order and payment records.", "OrderTrace[]"],
-          ["GET /v1/benchmarks/latest", "Control Plane :8002", "Review the latest test comparison.", "BenchmarkScenarioResult[]"],
-          ["GET /v1/api-keys", "Control Plane :8002", "Review the workspace's scoped key records.", "ApiKeyRecord[]"],
-          ["POST /v1/agent/run", "Agent Service :8003", "Run the simulated shopper against the Mock Store.", "{ agent_log, cart, checkout_result, events }"],
+          ["GET /v1/catalog", "Mock Store :8000/store", "Show the shopper available store products.", "CatalogItem[]"],
+          ["POST /v1/sessions", "Mock Store :8000/store", "Save the signed PurchaseBrief before browsing.", "{ session_id, intent_id, locked_at }"],
+          ["POST /v1/checkout", "Mock Store :8000/store", "Check the cart and store quote during checkout.", "{ order_id, verdict, quoted_total, charged_total, capture_id?, reapproval_required? }; HTTP 409 on price hike"],
+          ["POST /v1/checkout/{order_id}/reapprove", "Mock Store :8000/store", "Record the customer's decision after a price pause.", "{ order_id, verdict, charged_total, capture_id? }"],
+          ["POST /v1/events", "Control Plane :8000/control-plane", "Send an audit event without waiting in the checkout path.", "{ accepted: true }"],
+          ["GET /v1/traces", "Control Plane :8000/control-plane", "Follow a purchase across related order and payment records.", "OrderTrace[]"],
+          ["GET /v1/benchmarks/latest", "Control Plane :8000/control-plane", "Review the latest test comparison.", "BenchmarkScenarioResult[]"],
+          ["GET /v1/api-keys", "Control Plane :8000/control-plane", "Review the workspace's scoped key records.", "ApiKeyRecord[]"],
+          ["POST /v1/agent/run", "Agent Service :8000/agent", "Run the simulated shopper against the Mock Store.", "{ agent_log, cart, checkout_result, events }"],
         ]}
       />
 
@@ -834,9 +834,9 @@ function Troubleshooting({ footer }: SectionProps) {
       action: (
         <>
           Check that the Mock Store, Control Plane, and Agent Service terminals
-          are still running on <code className="font-mono text-xs">:8001</code>,
-          <code className="mx-1 font-mono text-xs">:8002</code>, and
-          <code className="mx-1 font-mono text-xs">:8003</code>.
+          are still running on <code className="font-mono text-xs">:8000/store</code>,
+          <code className="mx-1 font-mono text-xs">:8000/control-plane</code>, and
+          <code className="mx-1 font-mono text-xs">:8000/agent</code>.
         </>
       ),
     },

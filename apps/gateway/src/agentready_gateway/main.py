@@ -9,10 +9,15 @@ from fastapi.middleware.cors import CORSMiddleware
 
 load_dotenv()
 
-# Configure internal loopback URLs BEFORE importing sub-apps (which read env at import time)
+# In unified gateway mode, all 3 services run inside this single process on PORT.
+# Force loopback IPv4 (127.0.0.1) BEFORE importing sub-apps so both local dev (:8000)
+# and cloud hosts like Render (dynamic PORT=10000) route internal traffic cleanly
+# without Windows localhost/IPv6 lookup stalls.
 PORT = os.getenv("PORT", "8000")
-os.environ.setdefault("MOCK_STORE_URL", f"http://127.0.0.1:{PORT}/store")
-os.environ.setdefault("CONTROL_PLANE_URL", f"http://127.0.0.1:{PORT}/control-plane")
+if os.getenv("GATEWAY_EXTERNAL_SERVICES", "false").lower() != "true":
+    os.environ["MOCK_STORE_URL"] = f"http://127.0.0.1:{PORT}/store"
+    os.environ["CONTROL_PLANE_URL"] = f"http://127.0.0.1:{PORT}/control-plane"
+    os.environ["AGENT_SERVICE_URL"] = f"http://127.0.0.1:{PORT}/agent"
 
 from agentready_agent_service.main import app as agent_app  # noqa: E402
 from agentready_control_plane.db import init_db  # noqa: E402
@@ -30,7 +35,7 @@ ALLOWED_ORIGINS = [
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    # Mounted sub-apps do not trigger their own lifespan hooks in FastAPI
+    # Mounted FastAPI sub-apps do not automatically execute their own lifespan hooks.
     init_db()
     yield
 

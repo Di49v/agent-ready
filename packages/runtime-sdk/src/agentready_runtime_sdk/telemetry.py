@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import queue
 import threading
 from typing import Any
 
@@ -39,22 +40,29 @@ def redact_sensitive(obj: Any) -> Any:
 
 class TelemetryEmitter:
     """
-    Fail-open event emitter:
+    Ordered, fail-open async event emitter:
     - Always stores sanitized events in an in-memory buffer for local inspection/tests.
-    - Optionally forwards asynchronously to the Control Plane without ever blocking checkout.
+    - Uses a single FIFO background worker + keep-alive HTTP client so events arrive at
+      the Control Plane in exact chronological order without slowing down checkout.
     """
 
     def __init__(
         self,
         control_plane_url: str | None = None,
         api_key: str | None = None,
-        timeout_sec: float = 1.5,
+        timeout_sec: float = 5.0,
+        max_queue_size: int = 1000,
     ) -> None:
         self.control_plane_url = control_plane_url.rstrip("/") if control_plane_url else None
         self.api_key = api_key
         self.timeout_sec = timeout_sec
         self.buffer: list[TelemetryEvent] = []
         self._lock = threading.Lock()
+        self._queue: queue.Queue[TelemetryEvent] = queue.Queue(maxsize=max_queue_size)
+
+        if self.control_plane_url:
+            worker = threading.Thread(target=self._worker_loop, daemon=True)
+            worker.start()
 
     def emit(self, event: TelemetryEvent) -> TelemetryEvent:
         safe_event = event.model_copy(
@@ -64,27 +72,30 @@ class TelemetryEmitter:
             self.buffer.append(safe_event)
 
         if self.control_plane_url:
-            thread = threading.Thread(
-                target=self._post_fail_open,
-                args=(safe_event,),
-                daemon=True,
-            )
-            thread.start()
+            try:
+                self._queue.put_nowait(safe_event)
+            except queue.Full:
+                # Fail-open: drop oldest telemetry overflow rather than blocking checkout
+                pass
         return safe_event
 
-    def _post_fail_open(self, event: TelemetryEvent) -> None:
-        if not self.control_plane_url:
-            return
+    def _worker_loop(self) -> None:
+        assert self.control_plane_url is not None
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["X-AgentReady-Key"] = self.api_key
-        try:
-            with httpx.Client(timeout=self.timeout_sec) as client:
-                client.post(
-                    f"{self.control_plane_url}/v1/events",
-                    json=event.model_dump(mode="json"),
-                    headers=headers,
-                )
-        except Exception:
-            # Strict fail-open telemetry: Control Plane outage never interrupts live checkout
-            return
+
+        with httpx.Client(timeout=self.timeout_sec) as client:
+            while True:
+                event = self._queue.get()
+                try:
+                    client.post(
+                        f"{self.control_plane_url}/v1/events",
+                        json=event.model_dump(mode="json"),
+                        headers=headers,
+                    )
+                except Exception:
+                    # Strict fail-open telemetry: Control Plane outage never interrupts checkout
+                    pass
+                finally:
+                    self._queue.task_done()

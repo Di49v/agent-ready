@@ -25,6 +25,13 @@ interface PlaygroundShellProps {
   initialCatalog: CatalogItem[];
 }
 
+interface Paused409State {
+  oldPrice: number;
+  newPrice: number;
+  itemName: string;
+  orderId?: string;
+}
+
 export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   const [presetIdx, setPresetIdx] = useState<number | null>(0);
   const [prompt, setPrompt] = useState(PLAYGROUND_PRESETS[0].prompt);
@@ -54,10 +61,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   const [checkoutHeadline, setCheckoutHeadline] = useState("");
   const [checkoutDetail, setCheckoutDetail] = useState("");
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  // Update paused409 type to include optional live orderId:
-  const [paused409, setPaused409] = useState<
-    { oldPrice: number; newPrice: number; itemName: string; orderId?: string } | undefined
-  >(undefined);
+  const [paused409, setPaused409] = useState<Paused409State | undefined>(undefined);
 
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
 
@@ -68,10 +72,11 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
 
   useEffect(() => () => clearTimers(), []);
 
-  const resetRun = () => {
+  const resetRun = (clearSession = true) => {
     clearTimers();
     setIsRunning(false);
     setBriefLocked(false);
+    if (clearSession) setActiveSessionId(null);
     setStage("catalog");
     setSearchQuery("");
     setSelectedCategory("All");
@@ -87,8 +92,19 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     setPaused409(undefined);
   };
 
-  const runSteps = (steps: PlaybackStep[]) => {
-    resetRun();
+  const syncLiveTelemetry = async (sessionId: string) => {
+    if (USE_MOCKS) return;
+    try {
+      const traces = await fetchOrderTraces();
+      const matched = traces.find((t) => t.session_id === sessionId);
+      if (matched) setEvents(matched.events);
+    } catch {
+      // Control Plane telemetry is fail-open; never interrupt the storefront
+    }
+  };
+
+  const runSteps = (steps: PlaybackStep[], liveSessionId?: string) => {
+    resetRun(!liveSessionId);
     setBriefLocked(true);
     setIsRunning(true);
 
@@ -105,19 +121,76 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
         if (step.checkoutStatus) setCheckoutStatus(step.checkoutStatus);
         if (step.checkoutHeadline) setCheckoutHeadline(step.checkoutHeadline);
         if (step.checkoutDetail) setCheckoutDetail(step.checkoutDetail);
-        if (step.paused409) setPaused409(step.paused409);
+        if (step.paused409) setPaused409(step.paused409 as Paused409State);
 
         setAgentBanner(step.agentNote);
         setAgentNotes((prev) => [...prev, step.agentNote]);
         if (step.event) setEvents((prev) => [...prev, step.event!]);
 
-        if (idx === steps.length - 1) setIsRunning(false);
+        if (idx === steps.length - 1) {
+          setIsRunning(false);
+          if (liveSessionId) void syncLiveTelemetry(liveSessionId);
+        }
       }, elapsed);
       timersRef.current.push(t);
     });
+
+    // Pull early telemetry while playback is running so the SDK Logs tab fills quickly
+    if (liveSessionId) {
+      const earlySync = setTimeout(() => void syncLiveTelemetry(liveSessionId), 450);
+      timersRef.current.push(earlySync);
+    }
   };
 
-  // Wire preset & button handlers to executeRun:
+  const executeRun = async (
+    scenarioId: string | null,
+    currentPrompt: string,
+    currentBrief: PurchaseBrief
+  ) => {
+    // Always mint a fresh 30-minute expiry so live SDK signature + expiry checks pass
+    const freshBrief: PurchaseBrief = {
+      ...currentBrief,
+      expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+    };
+
+    if (USE_MOCKS) {
+      if (scenarioId) {
+        const found = PLAYGROUND_PRESETS.find((p) => p.id === scenarioId);
+        if (found) {
+          runSteps(found.buildSteps(protectedMode, freshBrief));
+          return;
+        }
+      }
+      runSteps(buildCustomPromptSteps(currentPrompt, initialCatalog, freshBrief, protectedMode));
+      return;
+    }
+
+    // Live FastAPI + LangGraph execution
+    resetRun();
+    setBriefLocked(true);
+    setIsRunning(true);
+    setAgentBanner("Contacting LangGraph agent & merchant backend...");
+
+    try {
+      const data = await runLiveAgent({
+        prompt: currentPrompt,
+        brief: freshBrief,
+        protected_mode: protectedMode,
+        scenario_id: scenarioId,
+      });
+      setActiveSessionId(data.session_id);
+      runSteps(data.steps as PlaybackStep[], data.session_id);
+    } catch (err) {
+      setIsRunning(false);
+      setBriefLocked(false);
+      setAgentBanner(
+        err instanceof Error
+          ? err.message
+          : "Backend unreachable — check that your FastAPI server is running."
+      );
+    }
+  };
+
   const handleSelectPreset = (idx: number) => {
     const p = PLAYGROUND_PRESETS[idx];
     setPresetIdx(idx);
@@ -148,112 +221,81 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
 
   const handleResolve409 = async (approved: boolean) => {
     if (!paused409) return;
+    const pending = paused409;
     setPaused409(undefined);
-    if (!USE_MOCKS && paused409.orderId && activeSessionId) {
-      await reapproveLiveOrder(paused409.orderId, activeSessionId, approved);
-      setTimeout(() => void syncLiveTelemetry(activeSessionId), 400);
+
+    let finalCharged = approved ? pending.newPrice : 0;
+
+    if (!USE_MOCKS && pending.orderId && activeSessionId) {
+      try {
+        const res = await reapproveLiveOrder(pending.orderId, activeSessionId, approved);
+        if (typeof res.charged_total === "number") {
+          finalCharged = res.charged_total;
+        }
+        const t = setTimeout(() => void syncLiveTelemetry(activeSessionId), 400);
+        timersRef.current.push(t);
+      } catch (err) {
+        setPaused409(pending);
+        setAgentBanner(
+          err instanceof Error ? err.message : "Could not send re-approval to merchant backend."
+        );
+        return;
+      }
     }
+
     if (approved) {
-      setChargedTotal(paused409.newPrice);
+      setChargedTotal(finalCharged);
       setCheckoutStatus("paid");
-      setCheckoutHeadline(`Re-Approved & Paid ($${paused409.newPrice})`);
-      setCheckoutDetail("Customer explicitly confirmed the new price; PayPal capture completed.");
-      setAgentNotes((prev) => [...prev, `Customer approved $${paused409.newPrice}. Order completed.`]);
-      setEvents((prev) => [
-        ...prev,
-        {
-          event_id: "ev_409_ok",
-          timestamp: "00:05.10s",
-          env: "dev",
-          session_id: "sess_price_02",
-          intent_id: brief.intent_id,
-          order_id: "ord_77410",
-          capture_id: "CAP-REAPPROVED-52",
-          plane: "authorization",
-          stage: "reapproved_paid",
-          verdict: "ALLOWED",
-          title: `Customer Re-Approved $${paused409.newPrice}`,
-          detail: "Signed re-approval logged; payment captured safely.",
-        },
-      ]);
+      setCheckoutHeadline(`Re-Approved & Paid ($${finalCharged})`);
+      setCheckoutDetail("Customer explicitly confirmed the new price; payment capture completed.");
+      setAgentNotes((prev) => [...prev, `Customer approved $${finalCharged}. Order completed.`]);
+
+      if (USE_MOCKS) {
+        setEvents((prev) => [
+          ...prev,
+          {
+            event_id: "ev_409_ok",
+            timestamp: "00:05.10s",
+            env: "dev",
+            session_id: "sess_price_02",
+            intent_id: brief.intent_id,
+            order_id: "ord_77410",
+            capture_id: "CAP-REAPPROVED-52",
+            plane: "authorization",
+            stage: "reapproved_paid",
+            verdict: "ALLOWED",
+            title: `Customer Re-Approved $${finalCharged}`,
+            detail: "Signed re-approval logged; payment captured safely.",
+          },
+        ]);
+      }
     } else {
       setChargedTotal(0);
       setCheckoutStatus("blocked");
       setCheckoutHeadline("Order Cancelled by Customer ($0 Charged)");
       setCheckoutDetail("No payment capture was attempted after price hike.");
       setAgentNotes((prev) => [...prev, "Customer declined new price. Checkout cancelled ($0)."]);
-      setEvents((prev) => [
-        ...prev,
-        {
-          event_id: "ev_409_cancel",
-          timestamp: "00:05.10s",
-          env: "dev",
-          session_id: "sess_price_02",
-          intent_id: brief.intent_id,
-          order_id: "ord_77410",
-          plane: "authorization",
-          stage: "cancelled_by_user",
-          verdict: "BLOCKED_BUDGET_EXCEEDED",
-          title: "Cancelled After 409 Pause",
-          detail: "Customer declined $52 price; $0 charged.",
-        },
-      ]);
-    }
-  };
 
-  const syncLiveTelemetry = async (sessionId: string) => {
-    if (USE_MOCKS) return;
-    try {
-      const traces = await fetchOrderTraces();
-      const matched = traces.find((t) => t.session_id === sessionId);
-      if (matched) setEvents(matched.events);
-    } catch {
-      // Control Plane telemetry is fail-open
-    }
-  };
-
-  const executeRun = async (
-    scenarioId: string | null,
-    currentPrompt: string,
-    currentBrief: PurchaseBrief
-  ) => {
-    if (USE_MOCKS) {
-      if (scenarioId) {
-        const found = PLAYGROUND_PRESETS.find((p) => p.id === scenarioId);
-        if (found) {
-          runSteps(found.buildSteps(protectedMode, currentBrief));
-          return;
-        }
+      if (USE_MOCKS) {
+        setEvents((prev) => [
+          ...prev,
+          {
+            event_id: "ev_409_cancel",
+            timestamp: "00:05.10s",
+            env: "dev",
+            session_id: "sess_price_02",
+            intent_id: brief.intent_id,
+            order_id: "ord_77410",
+            plane: "authorization",
+            stage: "cancelled_by_user",
+            verdict: "BLOCKED_BUDGET_EXCEEDED",
+            title: "Cancelled After 409 Pause",
+            detail: `Customer declined $${pending.newPrice} price; $0 charged.`,
+          },
+        ]);
       }
-      runSteps(buildCustomPromptSteps(currentPrompt, initialCatalog, currentBrief, protectedMode));
-      return;
-    }
-
-    // Live FastAPI + LangGraph execution
-    resetRun();
-    setBriefLocked(true);
-    setIsRunning(true);
-    setAgentBanner("Contacting LangGraph agent & merchant backend...");
-
-    try {
-      const data = await runLiveAgent({
-        prompt: currentPrompt,
-        brief: currentBrief,
-        protected_mode: protectedMode,
-        scenario_id: scenarioId,
-      });
-      setActiveSessionId(data.session_id);
-      runSteps(data.steps as PlaybackStep[]);
-      // Pull persisted SDK events from Control Plane (:8002) into the right-sidebar SDK Logs tab
-      setTimeout(() => void syncLiveTelemetry(data.session_id), 2800);
-    } catch (err) {
-      setIsRunning(false);
-      setAgentBanner(
-        err instanceof Error ? err.message : "Backend unreachable — check ports 8001/8002/8003."
-      );
     }
   };
-
 
   return (
     <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
@@ -297,7 +339,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
 
           <button
             type="button"
-            onClick={resetRun}
+            onClick={() => resetRun()}
             className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
           >
             <RotateCcw className="h-3.5 w-3.5" />

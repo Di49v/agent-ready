@@ -7,7 +7,13 @@ authors = [
     { name = "Di49v", email = "sehj2006@gmail.com" }
 ]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "agentready-agent-service",
+    "agentready-control-plane",
+    "agentready-mock-store",
+    "fastapi>=0.168.3",
+    "uvicorn[standard]>=0.58.0",
+]
 
 [project.scripts]
 agentready-gateway = "agentready_gateway:main"
@@ -15,3 +21,8 @@ agentready-gateway = "agentready_gateway:main"
 [build-system]
 requires = ["uv_build>=0.11.7,<0.12.0"]
 build-backend = "uv_build"
+
+[tool.uv.sources]
+agentready-mock-store = { workspace = true }
+agentready-control-plane = { workspace = true }
+agentready-agent-service = { workspace = true }

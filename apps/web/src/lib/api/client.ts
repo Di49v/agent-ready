@@ -11,9 +11,9 @@ import { MOCK_API_KEYS, MOCK_BENCHMARK, MOCK_TRACES } from "@/lib/mocks/controlP
 
 export const USE_MOCKS = process.env.NEXT_PUBLIC_USE_MOCKS !== "false";
 
-const MOCK_STORE_URL = process.env.NEXT_PUBLIC_MOCK_STORE_URL ?? "http://localhost:8001";
-const CONTROL_PLANE_URL = process.env.NEXT_PUBLIC_CONTROL_PLANE_URL ?? "http://localhost:8002";
-const AGENT_SERVICE_URL = process.env.NEXT_PUBLIC_AGENT_SERVICE_URL ?? "http://localhost:8003";
+const MOCK_STORE_URL = process.env.NEXT_PUBLIC_MOCK_STORE_URL ?? "http://localhost:8000/store";
+const CONTROL_PLANE_URL = process.env.NEXT_PUBLIC_CONTROL_PLANE_URL ?? "http://localhost:8000/control-plane";
+const AGENT_SERVICE_URL = process.env.NEXT_PUBLIC_AGENT_SERVICE_URL ?? "http://localhost:8000/agent";
 
 export async function fetchCatalog(): Promise<CatalogItem[]> {
   if (USE_MOCKS) return MOCK_CATALOG;
