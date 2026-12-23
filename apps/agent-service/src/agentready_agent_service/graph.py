@@ -24,6 +24,7 @@ class ShopperState(TypedDict, total=False):
     checkout_status_code: int
     checkout_result: dict[str, Any]
     steps: list[dict[str, Any]]
+    events: list[dict[str, Any]]
 
 
 def _choose_cart_with_llm(prompt: str, product: dict[str, Any], catalog: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -239,6 +240,8 @@ def _node_submit_checkout(state: ShopperState) -> ShopperState:
             },
         )
         body = res.json()
+        authoritative_cart = body.get("quote_lines") or cart
+        session_events = body.get("events", [])
 
     verdict = body.get("verdict", "ALLOWED")
     quoted = body.get("quoted_total", 0.0)
@@ -270,7 +273,7 @@ def _node_submit_checkout(state: ShopperState) -> ShopperState:
         {
             "delayMs": 750,
             "stage": "checkout",
-            "cart": cart,
+            "cart": authoritative_cart,
             "quotedTotal": quoted,
             "chargedTotal": charged,
             "checkoutStatus": status,
@@ -293,6 +296,7 @@ def _node_submit_checkout(state: ShopperState) -> ShopperState:
         "checkout_status_code": res.status_code,
         "checkout_result": body,
         "steps": steps,
+        "events": session_events,
     }
 
 

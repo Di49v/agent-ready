@@ -77,4 +77,5 @@ def run_agent(req: RunAgentRequest):
         "checkout_status_code": final_state["checkout_status_code"],
         "checkout_result": final_state["checkout_result"],
         "steps": final_state["steps"],
+        "events": final_state.get("events", []),
     }

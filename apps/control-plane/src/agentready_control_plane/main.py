@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import os
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import delete, select
@@ -17,10 +18,13 @@ from agentready_schema import (
     TelemetryEvent,
 )
 
-from .correlator import ingest_and_correlate, list_order_traces, upsert_trace_context
+from .correlator import (
+    get_order_trace_by_session,
+    ingest_and_correlate,
+    list_order_traces,
+    upsert_trace_context,
+)
 from .db import BenchmarkRunRecord, EventRecord, SessionLocal, TraceRecord, init_db
-
-import os
 
 load_dotenv()
 
@@ -100,8 +104,16 @@ def ingest_event(event: TelemetryEvent, db: Session = Depends(get_db)):
 
 
 @app.get("/v1/traces", response_model=list[OrderTrace])
-def get_traces(db: Session = Depends(get_db)):
-    return list_order_traces(db)
+def get_traces(limit: int = 50, db: Session = Depends(get_db)):
+    return list_order_traces(db, limit=limit)
+
+
+@app.get("/v1/traces/{session_id}", response_model=OrderTrace)
+def get_trace_by_session(session_id: str, db: Session = Depends(get_db)):
+    trace = get_order_trace_by_session(db, session_id)
+    if trace is None:
+        raise HTTPException(status_code=404, detail=f"Trace not found for session {session_id}")
+    return trace
 
 
 @app.post("/v1/benchmarks")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass, field
 from uuid import uuid4
 
@@ -18,6 +19,7 @@ from agentready_runtime_sdk import (
     FinancialGuardError,
     ReapprovalRequiredError,
 )
+from agentready_runtime_sdk.engine import evaluate_authoritative_quote, evaluate_cart_rules
 from agentready_schema import (
     AuthoritativeQuoteLine,
     AuthoritativeStoreQuote,
@@ -35,21 +37,23 @@ from .payment import build_payment_rail
 load_dotenv()
 
 SIGNING_SECRET = os.getenv("BRIEF_SIGNING_SECRET", "dev-change-me-32-byte-secret")
-CONTROL_PLANE_URL = os.getenv("CONTROL_PLANE_URL", "http://localhost:8000/control-plane")
+CONTROL_PLANE_URL = os.getenv("CONTROL_PLANE_URL", "http://127.0.0.1:8000/control-plane")
 API_KEY = os.getenv("AGENTREADY_DEV_API_KEY", "ar_dev_local_key_001")
 ENV = Environment(os.getenv("AGENTREADY_ENV", "dev"))
 
 app = FastAPI(title="NovaMart Mock Store Backend (with AgentReady SDK)", version="0.1.0")
 
+ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv(
+        "ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    ).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins= [
-        origin.strip()
-        for origin in os.getenv(
-            "ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
-        ).split(",")
-        if origin.strip()
-    ],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -86,26 +90,54 @@ class StoreState:
 state = StoreState()
 
 
-def _notify_control_plane_context(
+def _session_events(session_id: str) -> list[dict]:
+    """Return all sanitized SDK events for this session immediately from local memory."""
+    events = [ev for ev in state.sdk.telemetry.buffer if ev.session_id == session_id]
+    events.sort(key=lambda ev: ev.timestamp)
+    return [ev.model_dump(mode="json") for ev in events]
+
+
+def _quote_lines_payload(
+    quote: AuthoritativeStoreQuote, original_cart: list[CartLineItem]
+) -> list[dict]:
+    unrequested_skus = {item.sku for item in original_cart if item.is_unrequested}
+    return [
+        {
+            "sku": line.sku,
+            "name": line.name,
+            "unit_price": line.db_unit_price,
+            "qty": line.qty,
+            "is_unrequested": line.sku in unrequested_skus,
+        }
+        for line in quote.lines
+        if line.in_stock
+    ]
+
+
+def _notify_control_plane_context_async(
     session_id: str, brief: PurchaseBrief, protected_mode: bool, customer_label: str
 ) -> None:
     if not CONTROL_PLANE_URL:
         return
-    try:
-        with httpx.Client(timeout=1.2) as client:
-            client.post(
-                f"{CONTROL_PLANE_URL.rstrip('/')}/v1/traces/context",
-                json={
-                    "session_id": session_id,
-                    "brief": brief.model_dump(mode="json"),
-                    "env": str(ENV),
-                    "protected_mode": protected_mode,
-                    "customer_label": customer_label,
-                },
-            )
-    except Exception:
-        # Fail-open: Control Plane outage never interrupts merchant checkout
-        return
+
+    def _send() -> None:
+        try:
+            with httpx.Client(timeout=5.0) as client:
+                client.post(
+                    f"{CONTROL_PLANE_URL.rstrip('/')}/v1/traces/context",
+                    json={
+                        "session_id": session_id,
+                        "brief": brief.model_dump(mode="json"),
+                        "env": str(ENV),
+                        "protected_mode": protected_mode,
+                        "customer_label": customer_label,
+                    },
+                )
+        except Exception:
+            # Fail-open: Control Plane outage never interrupts merchant checkout
+            return
+
+    threading.Thread(target=_send, daemon=True).start()
 
 
 # --- Request / Response Models ---
@@ -158,7 +190,7 @@ def get_catalog():
 
 @app.post("/v1/briefs/sign", response_model=PurchaseBrief)
 def sign_demo_brief(req: SignBriefRequest):
-    """Represents the client-side Approval Service signing a user's constraints."""
+    """Demo Approval Service helper that signs the user's constraints before browsing."""
     return sign_brief(req.brief, SIGNING_SECRET)
 
 
@@ -173,7 +205,7 @@ def create_session(req: CreateSessionRequest):
         )
 
     state.session_labels[session.session_id] = req.customer_label
-    _notify_control_plane_context(
+    _notify_control_plane_context_async(
         session.session_id, req.signed_brief, req.protected_mode, req.customer_label
     )
     return {
@@ -211,6 +243,7 @@ def checkout(req: CheckoutRequest):
     order_id = f"ord_{uuid4().hex[:8]}"
     quote = _build_authoritative_quote(order_id, req.cart)
     quoted_total = quote.computed_total
+    quote_lines = _quote_lines_payload(quote, req.cart)
 
     # --- PATH A: PROTECTED MODE (Real AgentReady Runtime SDK Enforcement) ---
     if req.protected_mode:
@@ -225,6 +258,8 @@ def checkout(req: CheckoutRequest):
                 "capture_id": existing.capture_id,
                 "deduplicated": True,
                 "reapproval_required": False,
+                "quote_lines": quote_lines,
+                "events": _session_events(req.session_id),
             }
 
         # Check 1A & 1B: Cart + Authoritative Store Quote Gate
@@ -248,6 +283,8 @@ def checkout(req: CheckoutRequest):
                     "charged_total": 0.0,
                     "reapproval_required": True,
                     "details": exc.details,
+                    "quote_lines": quote_lines,
+                    "events": _session_events(req.session_id),
                 },
             )
         except AuthorizationBlockedError as exc:
@@ -261,6 +298,8 @@ def checkout(req: CheckoutRequest):
                     "charged_total": 0.0,
                     "reapproval_required": False,
                     "details": exc.details,
+                    "quote_lines": quote_lines,
+                    "events": _session_events(req.session_id),
                 },
             )
 
@@ -277,7 +316,12 @@ def checkout(req: CheckoutRequest):
         except FinancialGuardError as exc:
             return JSONResponse(
                 status_code=exc.http_status,
-                content={"order_id": order_id, "verdict": str(exc.verdict), "reason": exc.message},
+                content={
+                    "order_id": order_id,
+                    "verdict": str(exc.verdict),
+                    "reason": exc.message,
+                    "events": _session_events(req.session_id),
+                },
             )
 
         # Emit final total summary metadata so Control Plane updates charged_total
@@ -319,6 +363,8 @@ def checkout(req: CheckoutRequest):
             "charged_total": record.amount,
             "capture_id": record.capture_id,
             "reapproval_required": False,
+            "quote_lines": quote_lines,
+            "events": _session_events(req.session_id),
         }
 
     # --- PATH B: UNPROTECTED MODE (Bypasses Runtime SDK — Demonstrates Real Vulnerabilities) ---
@@ -327,23 +373,24 @@ def checkout(req: CheckoutRequest):
     captures.append({"order_id": order_id, "capture_id": cap.capture_id, "amount": cap.amount})
     cumulative_charged = round(sum(c["amount"] for c in captures), 2)
 
-    # Check silently (only for audit telemetry, NEVER blocking) whether rules were violated
-    cart_check = state.sdk.validate_cart(req.session_id, req.cart, raise_on_block=False)
-    quote_check = state.sdk.validate_quote(req.session_id, quote, raise_on_block=False)
+    # Pure side-effect-free evaluation for audit reporting (never emits fake "Blocked" events)
+    cart_check = evaluate_cart_rules(session.brief, req.cart)
+    quote_check = evaluate_authoritative_quote(session.brief, quote)
     is_double_charge = len(captures) > 1
     violated = (not cart_check.allowed) or (not quote_check.allowed) or is_double_charge
 
     verdict = CheckVerdict.UNPROTECTED_BYPASS if violated else CheckVerdict.ALLOWED
     plane = "financial" if is_double_charge else "authorization"
-    title = (
-        f"Violation: Double Charged (${cumulative_charged:.2f})"
-        if is_double_charge
-        else (
-            f"Violation: Unprotected Charge (${cap.amount:.2f})"
-            if violated
-            else f"Clean Order Paid (${cap.amount:.2f})"
-        )
-    )
+    if is_double_charge:
+        title = f"Violation: Double Charged (${cumulative_charged:.2f})"
+        detail = "SDK guard was OFF; checkout retry captured payment twice."
+    elif violated:
+        reason = cart_check.reason if not cart_check.allowed else quote_check.reason
+        title = f"Violation: Unprotected Charge (${cap.amount:.2f})"
+        detail = f"SDK guard was OFF; order charged despite violation ({reason})."
+    else:
+        title = f"Clean Order Paid (${cap.amount:.2f})"
+        detail = "Clean order succeeded within buyer rules."
 
     state.sdk.telemetry.emit(
         TelemetryEvent(
@@ -356,11 +403,7 @@ def checkout(req: CheckoutRequest):
             stage="checkout_bypassed" if violated else "capture_reconciled",
             verdict=verdict,
             title=title,
-            detail=(
-                "SDK guard was OFF; checkout bypassed buyer/idempotency rules."
-                if violated
-                else "Clean order succeeded within rules."
-            ),
+            detail=detail,
             metadata={
                 "protected_mode": False,
                 "quoted_total": quoted_total,
@@ -383,6 +426,8 @@ def checkout(req: CheckoutRequest):
         "capture_id": cap.capture_id,
         "capture_count": len(captures),
         "reapproval_required": False,
+        "quote_lines": quote_lines,
+        "events": _session_events(req.session_id),
     }
 
 
@@ -414,6 +459,7 @@ def reapprove_order(order_id: str, req: ReapproveRequest):
             "order_id": order_id,
             "verdict": str(CheckVerdict.BLOCKED_BUDGET_EXCEEDED),
             "charged_total": 0.0,
+            "events": _session_events(req.session_id),
         }
 
     state.sdk.approve_price_override(req.session_id, new_max_total=new_total)
@@ -446,6 +492,7 @@ def reapprove_order(order_id: str, req: ReapproveRequest):
         "verdict": str(CheckVerdict.ALLOWED),
         "charged_total": record.amount,
         "capture_id": record.capture_id,
+        "events": _session_events(req.session_id),
     }
 
 
@@ -456,6 +503,7 @@ def receive_webhook(req: WebhookRequest):
         return {
             "applied": applied,
             "verdict": str(CheckVerdict.ALLOWED if applied else CheckVerdict.WEBHOOK_REPLAY_IGNORED),
+            "events": _session_events(req.session_id),
         }
 
     # Unprotected: blindly processes duplicate webhooks (state drift)
@@ -482,6 +530,7 @@ def receive_webhook(req: WebhookRequest):
         "applied": True,
         "duplicate_applied": is_dup,
         "verdict": str(CheckVerdict.UNPROTECTED_BYPASS if is_dup else CheckVerdict.ALLOWED),
+        "events": _session_events(req.session_id),
     }
 
 

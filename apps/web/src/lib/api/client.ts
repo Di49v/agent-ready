@@ -1,4 +1,3 @@
-// OWNER: Core Lead — Flip NEXT_PUBLIC_USE_MOCKS=false in .env.local to talk to live FastAPI services
 import type {
   ApiKeyRecord,
   BenchmarkScenarioResult,
@@ -12,7 +11,8 @@ import { MOCK_API_KEYS, MOCK_BENCHMARK, MOCK_TRACES } from "@/lib/mocks/controlP
 export const USE_MOCKS = process.env.NEXT_PUBLIC_USE_MOCKS !== "false";
 
 const MOCK_STORE_URL = process.env.NEXT_PUBLIC_MOCK_STORE_URL ?? "http://localhost:8000/store";
-const CONTROL_PLANE_URL = process.env.NEXT_PUBLIC_CONTROL_PLANE_URL ?? "http://localhost:8000/control-plane";
+const CONTROL_PLANE_URL =
+  process.env.NEXT_PUBLIC_CONTROL_PLANE_URL ?? "http://localhost:8000/control-plane";
 const AGENT_SERVICE_URL = process.env.NEXT_PUBLIC_AGENT_SERVICE_URL ?? "http://localhost:8000/agent";
 
 export async function fetchCatalog(): Promise<CatalogItem[]> {
@@ -26,6 +26,14 @@ export async function fetchOrderTraces(): Promise<OrderTrace[]> {
   if (USE_MOCKS) return MOCK_TRACES;
   const res = await fetch(`${CONTROL_PLANE_URL}/v1/traces`, { cache: "no-store" });
   if (!res.ok) throw new Error(`Traces fetch failed (${res.status})`);
+  return res.json();
+}
+
+export async function fetchOrderTraceBySession(sessionId: string): Promise<OrderTrace | null> {
+  if (USE_MOCKS) return MOCK_TRACES.find((t) => t.session_id === sessionId) ?? null;
+  const res = await fetch(`${CONTROL_PLANE_URL}/v1/traces/${sessionId}`, { cache: "no-store" });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Trace fetch failed (${res.status})`);
   return res.json();
 }
 
@@ -43,18 +51,25 @@ export async function fetchApiKeys(): Promise<ApiKeyRecord[]> {
   return res.json();
 }
 
-export async function runLiveAgent(payload: {
-  prompt: string;
-  brief: import("@/lib/contracts/agentready").PurchaseBrief;
-  protected_mode: boolean;
-  scenario_id?: string | null;
-}) {
+export async function runLiveAgent(
+  payload: {
+    prompt: string;
+    brief: PurchaseBrief;
+    protected_mode: boolean;
+    scenario_id?: string | null;
+  },
+  signal?: AbortSignal
+) {
   const res = await fetch(`${AGENT_SERVICE_URL}/v1/agent/run`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
+    signal,
   });
-  if (!res.ok) throw new Error(`Agent run failed (${res.status})`);
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(`Agent run failed (${res.status})${text ? `: ${text}` : ""}`);
+  }
   return res.json();
 }
 

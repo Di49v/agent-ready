@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from sqlalchemy import func, select
@@ -25,6 +26,30 @@ def _fallback_brief(intent_id: str) -> dict:
         "expires_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "signature": "",
     }
+
+
+def _hydrate_trace(row: TraceRecord, ev_rows: list[EventRecord]) -> OrderTrace:
+    events = [TelemetryEvent.model_validate(e.payload_json) for e in ev_rows]
+    events.sort(key=lambda ev: ev.timestamp)
+    brief_data = row.brief_json or _fallback_brief(row.intent_id)
+    return OrderTrace(
+        case_id=row.case_id,
+        session_id=row.session_id,
+        intent_id=row.intent_id,
+        order_id=row.order_id,
+        capture_id=row.capture_id,
+        webhook_event_id=row.webhook_event_id,
+        env=row.env,  # type: ignore[arg-type]
+        protected_mode=row.protected_mode,
+        customer_label=row.customer_label,
+        final_status=row.final_status,  # type: ignore[arg-type]
+        auth_plane_passed=row.auth_plane_passed,
+        financial_plane_passed=row.financial_plane_passed,
+        quoted_total=row.quoted_total,
+        charged_total=row.charged_total,
+        brief=PurchaseBrief.model_validate(brief_data),
+        events=events,
+    )
 
 
 def upsert_trace_context(
@@ -53,15 +78,14 @@ def upsert_trace_context(
         record.customer_label = customer_label
         record.brief_json = brief.model_dump(mode="json")
     db.commit()
-    db.refresh(record)
     return record
 
 
 def ingest_and_correlate(db: Session, event: TelemetryEvent) -> TraceRecord:
     """
     Deterministic ID Linker & Dual-Plane Grader:
-    Stitches intent_id <-> order_id <-> capture_id <-> webhook_event_id and updates
-    authorization & financial plane verdicts without any LLM involvement.
+    Links intent_id <-> order_id <-> capture_id <-> webhook_event_id and updates
+    authorization & financial verdicts without any LLM calls.
     """
     if db.get(EventRecord, event.event_id) is None:
         db.add(
@@ -135,42 +159,36 @@ def ingest_and_correlate(db: Session, event: TelemetryEvent) -> TraceRecord:
         trace.financial_plane_passed = True
 
     db.commit()
-    db.refresh(trace)
     return trace
 
 
-def list_order_traces(db: Session) -> list[OrderTrace]:
-    traces = db.scalars(
-        select(TraceRecord).order_by(TraceRecord.updated_at.desc())
-    ).all()
-    results: list[OrderTrace] = []
-    for row in traces:
-        ev_rows = db.scalars(
-            select(EventRecord)
-            .where(EventRecord.session_id == row.session_id)
-            .order_by(EventRecord.created_at.asc())
+def get_order_trace_by_session(db: Session, session_id: str) -> OrderTrace | None:
+    row = db.get(TraceRecord, session_id)
+    if row is None:
+        return None
+    ev_rows = list(
+        db.scalars(select(EventRecord).where(EventRecord.session_id == session_id)).all()
+    )
+    return _hydrate_trace(row, ev_rows)
+
+
+def list_order_traces(db: Session, limit: int = 50) -> list[OrderTrace]:
+    """Fetches recent traces + all their events in exactly 2 SQL queries (no N+1)."""
+    traces = list(
+        db.scalars(
+            select(TraceRecord).order_by(TraceRecord.updated_at.desc()).limit(limit)
         ).all()
-        events = [TelemetryEvent.model_validate(e.payload_json) for e in ev_rows]
-        events.sort(key=lambda ev: ev.timestamp)
-        brief_data = row.brief_json or _fallback_brief(row.intent_id)
-        results.append(
-            OrderTrace(
-                case_id=row.case_id,
-                session_id=row.session_id,
-                intent_id=row.intent_id,
-                order_id=row.order_id,
-                capture_id=row.capture_id,
-                webhook_event_id=row.webhook_event_id,
-                env=row.env,  # type: ignore[arg-type]
-                protected_mode=row.protected_mode,
-                customer_label=row.customer_label,
-                final_status=row.final_status,  # type: ignore[arg-type]
-                auth_plane_passed=row.auth_plane_passed,
-                financial_plane_passed=row.financial_plane_passed,
-                quoted_total=row.quoted_total,
-                charged_total=row.charged_total,
-                brief=PurchaseBrief.model_validate(brief_data),
-                events=events,
-            )
-        )
-    return results
+    )
+    if not traces:
+        return []
+
+    session_ids = [t.session_id for t in traces]
+    all_events = db.scalars(
+        select(EventRecord).where(EventRecord.session_id.in_(session_ids))
+    ).all()
+
+    events_by_session: dict[str, list[EventRecord]] = defaultdict(list)
+    for ev in all_events:
+        events_by_session[ev.session_id].append(ev)
+
+    return [_hydrate_trace(row, events_by_session[row.session_id]) for row in traces]

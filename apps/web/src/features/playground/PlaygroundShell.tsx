@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Eye, EyeOff, RotateCcw } from "lucide-react";
 import {
   USE_MOCKS,
-  fetchOrderTraces,
+  fetchOrderTraceBySession,
   reapproveLiveOrder,
   runLiveAgent,
 } from "@/lib/api/client";
@@ -64,16 +64,24 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   const [paused409, setPaused409] = useState<Paused409State | undefined>(undefined);
 
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const runSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const clearTimers = () => {
     timersRef.current.forEach(clearTimeout);
     timersRef.current = [];
   };
 
-  useEffect(() => () => clearTimers(), []);
-
-  const resetRun = (clearSession = true) => {
+  const cancelInFlight = () => {
+    runSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
     clearTimers();
+  };
+
+  useEffect(() => () => cancelInFlight(), []);
+
+  const clearViewState = (clearSession = true) => {
     setIsRunning(false);
     setBriefLocked(false);
     if (clearSession) setActiveSessionId(null);
@@ -92,26 +100,46 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     setPaused409(undefined);
   };
 
-  const syncLiveTelemetry = async (sessionId: string) => {
+  const resetRun = () => {
+    cancelInFlight();
+    clearViewState(true);
+  };
+
+  const syncLiveTelemetry = async (sessionId: string, expectedSeq: number) => {
     if (USE_MOCKS) return;
     try {
-      const traces = await fetchOrderTraces();
-      const matched = traces.find((t) => t.session_id === sessionId);
-      if (matched) setEvents(matched.events);
+      const trace = await fetchOrderTraceBySession(sessionId);
+      if (expectedSeq !== runSeqRef.current) return;
+      if (trace && trace.events.length > 0) {
+        setEvents(trace.events);
+      }
     } catch {
-      // Control Plane telemetry is fail-open; never interrupt the storefront
+      // Control Plane telemetry is fail-open
     }
   };
 
-  const runSteps = (steps: PlaybackStep[], liveSessionId?: string) => {
-    resetRun(!liveSessionId);
+  const runSteps = (
+    steps: PlaybackStep[],
+    mySeq: number,
+    liveSessionId?: string,
+    liveEvents?: TelemetryEvent[]
+  ) => {
+    clearTimers();
+    clearViewState(!liveSessionId);
     setBriefLocked(true);
     setIsRunning(true);
+
+    // Show the initial brief-lock event right away if backend returned live events
+    if (liveEvents && liveEvents.length > 0) {
+      setEvents([liveEvents[0]]);
+    }
 
     let elapsed = 0;
     steps.forEach((step, idx) => {
       elapsed += step.delayMs;
       const t = setTimeout(() => {
+        if (mySeq !== runSeqRef.current) return;
+
         setStage(step.stage);
         if (step.searchQuery !== undefined) setSearchQuery(step.searchQuery);
         if (step.activeSku) setActiveSku(step.activeSku);
@@ -129,25 +157,27 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
 
         if (idx === steps.length - 1) {
           setIsRunning(false);
-          if (liveSessionId) void syncLiveTelemetry(liveSessionId);
+          if (liveEvents && liveEvents.length > 0) {
+            setEvents(liveEvents);
+          } else if (liveSessionId) {
+            void syncLiveTelemetry(liveSessionId, mySeq);
+          }
         }
       }, elapsed);
       timersRef.current.push(t);
     });
-
-    // Pull early telemetry while playback is running so the SDK Logs tab fills quickly
-    if (liveSessionId) {
-      const earlySync = setTimeout(() => void syncLiveTelemetry(liveSessionId), 450);
-      timersRef.current.push(earlySync);
-    }
   };
 
   const executeRun = async (
     scenarioId: string | null,
     currentPrompt: string,
-    currentBrief: PurchaseBrief
+    currentBrief: PurchaseBrief,
+    overrideProtected?: boolean
   ) => {
-    // Always mint a fresh 30-minute expiry so live SDK signature + expiry checks pass
+    const effectiveProtected = overrideProtected ?? protectedMode;
+    cancelInFlight();
+    const mySeq = runSeqRef.current;
+
     const freshBrief: PurchaseBrief = {
       ...currentBrief,
       expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
@@ -157,36 +187,50 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
       if (scenarioId) {
         const found = PLAYGROUND_PRESETS.find((p) => p.id === scenarioId);
         if (found) {
-          runSteps(found.buildSteps(protectedMode, freshBrief));
+          runSteps(found.buildSteps(effectiveProtected, freshBrief), mySeq);
           return;
         }
       }
-      runSteps(buildCustomPromptSteps(currentPrompt, initialCatalog, freshBrief, protectedMode));
+      runSteps(buildCustomPromptSteps(currentPrompt, initialCatalog, freshBrief, effectiveProtected), mySeq);
       return;
     }
 
-    // Live FastAPI + LangGraph execution
-    resetRun();
+    clearViewState(true);
     setBriefLocked(true);
     setIsRunning(true);
     setAgentBanner("Contacting LangGraph agent & merchant backend...");
 
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     try {
-      const data = await runLiveAgent({
-        prompt: currentPrompt,
-        brief: freshBrief,
-        protected_mode: protectedMode,
-        scenario_id: scenarioId,
-      });
+      const data = await runLiveAgent(
+        {
+          prompt: currentPrompt,
+          brief: freshBrief,
+          protected_mode: effectiveProtected,
+          scenario_id: scenarioId,
+        },
+        controller.signal
+      );
+      if (mySeq !== runSeqRef.current) return;
+
       setActiveSessionId(data.session_id);
-      runSteps(data.steps as PlaybackStep[], data.session_id);
+      runSteps(
+        data.steps as PlaybackStep[],
+        mySeq,
+        data.session_id,
+        (data.events ?? []) as TelemetryEvent[]
+      );
     } catch (err) {
+      if (mySeq !== runSeqRef.current) return;
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setIsRunning(false);
       setBriefLocked(false);
       setAgentBanner(
         err instanceof Error
           ? err.message
-          : "Backend unreachable — check that your FastAPI server is running."
+          : "Backend unreachable — check that your FastAPI gateway is running."
       );
     }
   };
@@ -222,6 +266,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   const handleResolve409 = async (approved: boolean) => {
     if (!paused409) return;
     const pending = paused409;
+    const mySeq = runSeqRef.current;
     setPaused409(undefined);
 
     let finalCharged = approved ? pending.newPrice : 0;
@@ -229,11 +274,11 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     if (!USE_MOCKS && pending.orderId && activeSessionId) {
       try {
         const res = await reapproveLiveOrder(pending.orderId, activeSessionId, approved);
-        if (typeof res.charged_total === "number") {
-          finalCharged = res.charged_total;
+        if (mySeq !== runSeqRef.current) return;
+        if (typeof res.charged_total === "number") finalCharged = res.charged_total;
+        if (Array.isArray(res.events) && res.events.length > 0) {
+          setEvents(res.events as TelemetryEvent[]);
         }
-        const t = setTimeout(() => void syncLiveTelemetry(activeSessionId), 400);
-        timersRef.current.push(t);
       } catch (err) {
         setPaused409(pending);
         setAgentBanner(
@@ -248,6 +293,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
       setCheckoutStatus("paid");
       setCheckoutHeadline(`Re-Approved & Paid ($${finalCharged})`);
       setCheckoutDetail("Customer explicitly confirmed the new price; payment capture completed.");
+      setAgentBanner(`Customer approved $${finalCharged}. Order completed.`);
       setAgentNotes((prev) => [...prev, `Customer approved $${finalCharged}. Order completed.`]);
 
       if (USE_MOCKS) {
@@ -274,6 +320,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
       setCheckoutStatus("blocked");
       setCheckoutHeadline("Order Cancelled by Customer ($0 Charged)");
       setCheckoutDetail("No payment capture was attempted after price hike.");
+      setAgentBanner("Customer declined price hike. Order cancelled ($0).");
       setAgentNotes((prev) => [...prev, "Customer declined new price. Checkout cancelled ($0)."]);
 
       if (USE_MOCKS) {
@@ -339,7 +386,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
 
           <button
             type="button"
-            onClick={() => resetRun()}
+            onClick={resetRun}
             className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
           >
             <RotateCcw className="h-3.5 w-3.5" />
