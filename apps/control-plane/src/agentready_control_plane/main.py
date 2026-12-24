@@ -9,6 +9,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
+import hmac
+from fastapi import Depends, FastAPI, Header, HTTPException
+
 
 from agentready_schema import (
     BenchmarkScenarioResult,
@@ -57,6 +60,21 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
+VALID_API_KEYS = {
+    os.getenv("AGENTREADY_DEV_API_KEY", "ar_dev_local_key_001"): "dev",
+    os.getenv("AGENTREADY_STAGING_API_KEY", "ar_stg_local_key_001"): "staging",
+    os.getenv("AGENTREADY_LIVE_API_KEY", "ar_live_local_key_001"): "live",
+}
+
+
+def require_api_key(x_agentready_key: str | None = Header(default=None)) -> str:
+    if not x_agentready_key:
+        raise HTTPException(status_code=401, detail="Missing X-AgentReady-Key header.")
+    for valid_key, env_name in VALID_API_KEYS.items():
+        if valid_key and hmac.compare_digest(x_agentready_key, valid_key):
+            return env_name
+    raise HTTPException(status_code=403, detail="Invalid X-AgentReady-Key.")
 
 def get_db():
     db = SessionLocal()

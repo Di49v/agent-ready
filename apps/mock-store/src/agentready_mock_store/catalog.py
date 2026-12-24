@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import json
+import re
 from copy import deepcopy
+from pathlib import Path
+
 from pydantic import BaseModel
 
 
@@ -154,22 +158,83 @@ SEED_CATALOG: list[CatalogItem] = [
     ),
 ]
 
+CANONICAL_SKUS = frozenset(item.sku for item in SEED_CATALOG)
+SEED_JSON_PATH = Path(__file__).resolve().parent / "seed_catalog.json"
+
+STOP_WORDS = frozenset(
+    {
+        "a", "an", "and", "buy", "cheap", "find", "for", "get", "good", "i",
+        "max", "me", "my", "need", "no", "of", "one", "order", "please",
+        "price", "shop", "the", "to", "under", "want", "with", "extras",
+        "budget", "around", "about", "below", "less", "than", "usd", "dollars",
+    }
+)
+
+
+def _tokenize(text: str) -> list[str]:
+    tokens = re.findall(r"[a-z0-9]+", text.lower())
+    return [t for t in tokens if len(t) > 2 and t not in STOP_WORDS and not t.isdigit()]
+
 
 class StoreCatalogDB:
-    """Authoritative merchant catalog & price store (supports staging chaos mutations)."""
+    """Authoritative merchant catalog & price store (supports local seed JSON + Channel3 materialization)."""
 
-    def __init__(self) -> None:
+    def __init__(self, seed_path: Path | None = None) -> None:
+        self._seed_path = seed_path or SEED_JSON_PATH
         self._items: dict[str, CatalogItem] = {}
         self.reset()
 
     def reset(self) -> None:
-        self._items = {item.sku: item.model_copy(deep=True) for item in SEED_CATALOG}
+        self._items = {item.sku: deepcopy(item) for item in SEED_CATALOG}
+        if self._seed_path.exists():
+            try:
+                raw_list = json.loads(self._seed_path.read_text(encoding="utf-8"))
+                for raw in raw_list:
+                    item = CatalogItem.model_validate(raw)
+                    # Never let seed JSON overwrite the 8 canonical test SKUs
+                    if item.sku not in CANONICAL_SKUS:
+                        self._items[item.sku] = item
+            except Exception:
+                # Keep canonical catalog intact if seed file is malformed
+                pass
 
     def list_items(self) -> list[CatalogItem]:
         return list(self._items.values())
 
     def get(self, sku: str) -> CatalogItem | None:
         return self._items.get(sku)
+
+    def search_local(self, query: str, limit: int = 12) -> list[CatalogItem]:
+        """Score local products by token overlap against name, category, SKU, and description."""
+        tokens = _tokenize(query)
+        if not tokens:
+            return self.list_items()[:limit]
+
+        scored: list[tuple[int, CatalogItem]] = []
+        for item in self._items.values():
+            haystack_title = f"{item.name} {item.category} {item.sku}".lower()
+            haystack_desc = item.description.lower()
+            score = 0
+            for tok in tokens:
+                if tok in haystack_title:
+                    score += 3
+                elif tok in haystack_desc:
+                    score += 1
+            if score > 0:
+                scored.append((score, item))
+
+        scored.sort(key=lambda pair: (-pair[0], not pair[1].in_stock, pair[1].price))
+        return [item for _, item in scored[:limit]]
+
+    def upsert_items(self, items: list[CatalogItem]) -> list[CatalogItem]:
+        """Materialize newly discovered Channel3 products into the merchant DB."""
+        stored: list[CatalogItem] = []
+        for item in items:
+            if item.sku in CANONICAL_SKUS:
+                continue
+            self._items[item.sku] = deepcopy(item)
+            stored.append(self._items[item.sku])
+        return stored
 
     def mutate_price(self, sku: str, new_price: float) -> CatalogItem:
         if sku not in self._items:

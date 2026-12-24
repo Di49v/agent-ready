@@ -1,4 +1,5 @@
 from __future__ import annotations
+from .channel3_client import search_and_normalize_channel3
 
 import os
 import threading
@@ -187,6 +188,27 @@ def health():
 def get_catalog():
     return state.catalog.list_items()
 
+@app.get("/v1/catalog/search", response_model=list[CatalogItem])
+def search_catalog(q: str, allow_fallback: bool = True, limit: int = 8):
+    """
+    Search NovaMart's local DB first (0 external credits spent).
+    If nothing matches and Channel3 fallback is enabled, fetch once from Channel3
+    and materialize the products into StoreCatalogDB so the Runtime SDK still owns
+    all pricing and checkout verification.
+    """
+    local_hits = state.catalog.search_local(q, limit=limit)
+    if local_hits:
+        return local_hits
+
+    fallback_enabled = os.getenv("ENABLE_CHANNEL3_FALLBACK", "true").lower() == "true"
+    if allow_fallback and fallback_enabled:
+        discovered = search_and_normalize_channel3(
+            q, category_label="Discovered", limit=limit
+        )
+        if discovered:
+            return state.catalog.upsert_items(discovered)
+
+    return []
 
 @app.post("/v1/briefs/sign", response_model=PurchaseBrief)
 def sign_demo_brief(req: SignBriefRequest):

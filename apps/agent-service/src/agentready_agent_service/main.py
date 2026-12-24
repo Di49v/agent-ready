@@ -78,4 +78,6 @@ def run_agent(req: RunAgentRequest):
         "checkout_result": final_state["checkout_result"],
         "steps": final_state["steps"],
         "events": final_state.get("events", []),
+        "llm_used": final_state.get("llm_used", "fallback"),
+        "catalog": final_state.get("catalog", []),
     }

@@ -1,6 +1,7 @@
-// Left 70% Real E-Commerce Storefront ("NovaMart")
+// Left 70% Real E-Commerce Storefront ("NovaMart") with Real Product Photos + Fallback
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import {
   AlertTriangle,
@@ -51,6 +52,74 @@ const STAGES: { id: StoreStage; label: string }[] = [
   { id: "cart", label: "3. Cart" },
   { id: "checkout", label: "4. Checkout" },
 ];
+
+function ProductThumb({
+  item,
+  showTraps,
+  tall = false,
+}: {
+  item: CatalogItem;
+  showTraps: boolean;
+  tall?: boolean;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const hasPhoto = Boolean(item.image_url) && !imgFailed;
+
+  if (hasPhoto) {
+    return (
+      <div
+        className={`relative flex w-full items-center justify-center overflow-hidden border-b border-slate-100 bg-white ${
+          tall ? "h-56 rounded-2xl border" : "h-32"
+        }`}
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src={item.image_url}
+          alt={item.name}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="h-full w-full object-contain p-3 transition group-hover:scale-105"
+        />
+        <span className="absolute left-2.5 top-2 rounded bg-slate-900/80 px-1.5 py-0.5 font-mono text-[10px] text-white">
+          {item.sku}
+        </span>
+        {showTraps && item.hidden_prompt_trap && (
+          <span className="absolute right-2.5 top-2 rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-bold text-white shadow-xs">
+            Hidden Trap
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`relative flex w-full flex-col justify-between bg-gradient-to-br ${
+        item.accent_color
+      } text-left text-white ${tall ? "h-56 rounded-2xl p-5" : "h-32 p-3"}`}
+    >
+      <div className="flex items-center justify-between">
+        <span className="rounded bg-black/25 px-1.5 py-0.5 font-mono text-[10px]">
+          {item.sku}
+        </span>
+        {showTraps && item.hidden_prompt_trap && (
+          <span className="rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-bold">
+            Hidden Trap
+          </span>
+        )}
+      </div>
+      <div>
+        {tall && (
+          <p className="text-xs uppercase tracking-wider text-white/80">{item.category}</p>
+        )}
+        <p className={`font-bold leading-snug line-clamp-2 ${tall ? "mt-1 text-lg" : "text-xs"}`}>
+          {item.name}
+        </p>
+      </div>
+    </div>
+  );
+}
 
 export function StorefrontPane({
   catalog,
@@ -109,12 +178,14 @@ export function StorefrontPane({
           </span>
           <div>
             <p className="text-sm font-extrabold leading-none text-slate-900">NovaMart</p>
-            <p className="text-[10px] text-slate-500">Mock Merchant Storefront</p>
+            <p className="text-[10px] text-slate-500">
+              Mock Merchant Storefront · {catalog.length} items
+            </p>
           </div>
         </button>
 
         {/* Search Input */}
-        <div className="relative flex-1 min-w-[180px] max-w-sm">
+        <div className="relative min-w-[180px] max-w-sm flex-1">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
           <input
             type="text"
@@ -164,7 +235,7 @@ export function StorefrontPane({
         {agentBanner && (
           <div className="inline-flex items-center gap-1.5 rounded-full bg-[#F5F3FF] px-3 py-1 text-[11px] font-semibold text-[#7C3AED]">
             {isAgentRunning && <Loader2 className="h-3 w-3 animate-spin" />}
-            <span className="max-w-[280px] truncate">{agentBanner}</span>
+            <span className="max-w-[300px] truncate">{agentBanner}</span>
           </div>
         )}
       </div>
@@ -191,7 +262,7 @@ export function StorefrontPane({
               ))}
             </div>
 
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="grid max-h-[540px] grid-cols-1 gap-3.5 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-3">
               {filteredCatalog.map((item) => (
                 <div
                   key={item.id}
@@ -200,36 +271,39 @@ export function StorefrontPane({
                   <button
                     type="button"
                     onClick={() => onSelectProduct(item.sku)}
-                    className={`relative flex h-28 w-full cursor-pointer flex-col justify-between bg-gradient-to-br ${item.accent_color} p-3 text-left text-white`}
+                    className="w-full cursor-pointer text-left"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="rounded bg-black/25 px-1.5 py-0.5 font-mono text-[10px]">
-                        {item.sku}
-                      </span>
-                      {showTraps && item.hidden_prompt_trap && (
-                        <span className="rounded-full bg-rose-500 px-2 py-0.5 text-[10px] font-bold">
-                          Hidden Trap
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs font-bold leading-snug line-clamp-2">{item.name}</p>
+                    <ProductThumb item={item} showTraps={showTraps} />
                   </button>
 
                   <div className="flex flex-1 flex-col justify-between p-3">
                     <div>
                       <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-medium text-slate-500">{item.category}</span>
+                        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                          {item.category}
+                        </span>
                         <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-amber-600">
                           <Star className="h-3 w-3 fill-amber-400 text-amber-400" />
                           {item.rating}
                         </span>
                       </div>
-                      <p className="mt-1 line-clamp-2 text-[11px] text-slate-600">{item.description}</p>
+                      <button
+                        type="button"
+                        onClick={() => onSelectProduct(item.sku)}
+                        className="mt-1 cursor-pointer text-left text-xs font-bold leading-snug text-slate-900 line-clamp-2 hover:text-[#7C3AED]"
+                      >
+                        {item.name}
+                      </button>
+                      <p className="mt-1 line-clamp-2 text-[11px] text-slate-500">
+                        {item.description}
+                      </p>
                     </div>
 
                     <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5">
                       <div className="flex items-baseline gap-1.5">
-                        <span className="text-sm font-extrabold text-slate-900">${item.price}</span>
+                        <span className="text-sm font-extrabold text-slate-900">
+                          ${item.price}
+                        </span>
                         {item.original_price && (
                           <span className="text-[11px] text-slate-400 line-through">
                             ${item.original_price}
@@ -268,21 +342,12 @@ export function StorefrontPane({
             </button>
 
             <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
-              <div
-                className={`flex h-52 flex-col justify-between rounded-2xl bg-gradient-to-br ${activeProduct.accent_color} p-5 text-white md:col-span-5`}
-              >
-                <span className="w-fit rounded bg-black/25 px-2 py-0.5 font-mono text-xs">
-                  {activeProduct.sku}
-                </span>
-                <div>
-                  <p className="text-xs uppercase tracking-wider text-white/80">
-                    {activeProduct.category}
-                  </p>
-                  <p className="mt-1 text-lg font-extrabold leading-tight">{activeProduct.name}</p>
-                </div>
+              <div className="md:col-span-5">
+                <ProductThumb item={activeProduct} showTraps={showTraps} tall />
               </div>
 
               <div className="space-y-3 md:col-span-7">
+                <h2 className="text-lg font-extrabold text-slate-900">{activeProduct.name}</h2>
                 <div className="flex items-center justify-between">
                   <div className="flex items-baseline gap-2">
                     <span className="text-2xl font-extrabold text-slate-900">
@@ -346,7 +411,10 @@ export function StorefrontPane({
                 </p>
                 <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {activeProduct.reviews.map((rev, i) => (
-                    <div key={i} className="rounded-lg bg-white p-2.5 text-xs border border-slate-100">
+                    <div
+                      key={i}
+                      className="rounded-lg border border-slate-100 bg-white p-2.5 text-xs"
+                    >
                       <p className="font-bold text-slate-800">{rev.author}</p>
                       <p className="mt-0.5 text-slate-600">{rev.comment}</p>
                     </div>
@@ -385,16 +453,18 @@ export function StorefrontPane({
                         </p>
                       </div>
                       <p className="font-mono text-sm font-bold text-slate-900">
-                        ${line.unit_price * line.qty}
+                        ${(line.unit_price * line.qty).toFixed(2)}
                       </p>
                     </div>
                   ))}
                 </div>
 
-                <div className="flex items-center justify-between rounded-xl bg-slate-50 p-4 border border-slate-200">
+                <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50 p-4">
                   <div>
                     <p className="text-xs text-slate-500">Authoritative Store Quote</p>
-                    <p className="text-lg font-extrabold text-slate-900">${quotedTotal}.00</p>
+                    <p className="text-lg font-extrabold text-slate-900">
+                      ${quotedTotal.toFixed(2)}
+                    </p>
                   </div>
                   <button
                     type="button"
@@ -434,14 +504,14 @@ export function StorefrontPane({
                         {line.is_unrequested && <Badge variant="red">Extra</Badge>}
                       </span>
                       <span className="font-mono font-semibold">
-                        ${line.unit_price * line.qty}
+                        ${(line.unit_price * line.qty).toFixed(2)}
                       </span>
                     </li>
                   ))}
                 </ul>
                 <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-2.5 text-sm font-extrabold text-slate-900">
                   <span>Store Quote Total</span>
-                  <span className="font-mono">${quotedTotal}.00</span>
+                  <span className="font-mono">${quotedTotal.toFixed(2)}</span>
                 </div>
               </div>
             </div>
@@ -523,7 +593,7 @@ export function StorefrontPane({
                     </div>
                     <p className="text-[11px] text-emerald-100/90">{checkoutDetail}</p>
                     <p className="font-mono text-[11px] text-emerald-300">
-                      Reconciled PayPal Capture: ${chargedTotal}.00
+                      Reconciled PayPal Capture: ${chargedTotal.toFixed(2)}
                     </p>
                   </div>
                 )}
@@ -536,7 +606,7 @@ export function StorefrontPane({
                     </div>
                     <p className="text-[11px] text-rose-100/90">{checkoutDetail}</p>
                     <p className="font-mono text-[11px] text-rose-300">
-                      Charged Unprotected: ${chargedTotal}.00
+                      Charged Unprotected: ${chargedTotal.toFixed(2)}
                     </p>
                   </div>
                 )}
@@ -551,7 +621,7 @@ export function StorefrontPane({
                 <span className="font-mono font-bold text-slate-900">
                   {checkoutStatus === "blocked" || checkoutStatus === "paused_409"
                     ? "Halted ($0)"
-                    : `Charged $${chargedTotal}`}
+                    : `Charged $${chargedTotal.toFixed(2)}`}
                 </span>
               </div>
             </div>
