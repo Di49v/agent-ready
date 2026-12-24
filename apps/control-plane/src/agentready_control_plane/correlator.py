@@ -1,19 +1,31 @@
 from __future__ import annotations
 
+import re
+import threading
 from collections import defaultdict
 from datetime import datetime, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from agentready_schema import CheckVerdict, OrderTrace, PurchaseBrief, TelemetryEvent
 
 from .db import EventRecord, TraceRecord
 
+# Prevents concurrent /v1/traces/context and /v1/events requests for the same
+# session_id from racing on initial TraceRecord creation.
+_write_lock = threading.Lock()
+
 
 def _next_case_id(db: Session) -> str:
-    count = db.scalar(select(func.count()).select_from(TraceRecord)) or 0
-    return f"Case #AR-{count + 1:03d}"
+    existing_ids = db.scalars(select(TraceRecord.case_id)).all()
+    max_num = 0
+    for cid in existing_ids:
+        match = re.search(r"(\d+)$", cid or "")
+        if match:
+            max_num = max(max_num, int(match.group(1)))
+    return f"Case #AR-{max_num + 1:03d}"
 
 
 def _fallback_brief(intent_id: str) -> dict:
@@ -52,70 +64,8 @@ def _hydrate_trace(row: TraceRecord, ev_rows: list[EventRecord]) -> OrderTrace:
     )
 
 
-def upsert_trace_context(
-    db: Session,
-    *,
-    session_id: str,
-    brief: PurchaseBrief,
-    env: str,
-    protected_mode: bool,
-    customer_label: str,
-) -> TraceRecord:
-    record = db.get(TraceRecord, session_id)
-    if record is None:
-        record = TraceRecord(
-            session_id=session_id,
-            case_id=_next_case_id(db),
-            intent_id=brief.intent_id,
-            env=env,
-            protected_mode=protected_mode,
-            customer_label=customer_label,
-            brief_json=brief.model_dump(mode="json"),
-        )
-        db.add(record)
-    else:
-        record.protected_mode = protected_mode
-        record.customer_label = customer_label
-        record.brief_json = brief.model_dump(mode="json")
-    db.commit()
-    return record
-
-
-def ingest_and_correlate(db: Session, event: TelemetryEvent) -> TraceRecord:
-    """
-    Deterministic ID Linker & Dual-Plane Grader:
-    Links intent_id <-> order_id <-> capture_id <-> webhook_event_id and updates
-    authorization & financial verdicts without any LLM calls.
-    """
-    if db.get(EventRecord, event.event_id) is None:
-        db.add(
-            EventRecord(
-                event_id=event.event_id,
-                session_id=event.session_id,
-                intent_id=event.intent_id,
-                order_id=event.order_id,
-                capture_id=event.capture_id,
-                webhook_event_id=event.webhook_event_id,
-                payload_json=event.model_dump(mode="json"),
-            )
-        )
-
-    trace = db.get(TraceRecord, event.session_id)
+def _apply_event_to_trace(trace: TraceRecord, event: TelemetryEvent) -> None:
     meta = event.metadata or {}
-
-    if trace is None:
-        trace = TraceRecord(
-            session_id=event.session_id,
-            case_id=_next_case_id(db),
-            intent_id=event.intent_id,
-            env=str(event.env),
-            protected_mode=bool(meta.get("protected_mode", True)),
-            customer_label=str(meta.get("customer_label", f"Session {event.intent_id}")),
-            brief_json=meta.get("brief") or _fallback_brief(event.intent_id),
-        )
-        db.add(trace)
-
-    # Link IDs progressively as checkout lifecycle advances
     if event.order_id:
         trace.order_id = event.order_id
     if event.capture_id:
@@ -158,8 +108,96 @@ def ingest_and_correlate(db: Session, event: TelemetryEvent) -> TraceRecord:
         trace.auth_plane_passed = True
         trace.financial_plane_passed = True
 
-    db.commit()
-    return trace
+
+def upsert_trace_context(
+    db: Session,
+    *,
+    session_id: str,
+    brief: PurchaseBrief,
+    env: str,
+    protected_mode: bool,
+    customer_label: str,
+) -> TraceRecord:
+    brief_dump = brief.model_dump(mode="json")
+
+    with _write_lock:
+        for attempt in range(2):
+            record = db.get(TraceRecord, session_id)
+            if record is None:
+                record = TraceRecord(
+                    session_id=session_id,
+                    case_id=_next_case_id(db),
+                    intent_id=brief.intent_id,
+                    env=env,
+                    protected_mode=protected_mode,
+                    customer_label=customer_label,
+                    brief_json=brief_dump,
+                )
+                db.add(record)
+            else:
+                record.env = env
+                record.protected_mode = protected_mode
+                record.customer_label = customer_label
+                record.brief_json = brief_dump
+
+            try:
+                db.commit()
+                return record
+            except IntegrityError:
+                db.rollback()
+                if attempt == 1:
+                    raise
+
+    raise RuntimeError(f"Failed to upsert trace context for {session_id}")
+
+
+def ingest_and_correlate(db: Session, event: TelemetryEvent) -> TraceRecord:
+    """
+    Deterministic ID Linker & Dual-Plane Grader:
+    Links intent_id <-> order_id <-> capture_id <-> webhook_event_id and updates
+    authorization & financial verdicts without any LLM calls.
+    """
+    meta = event.metadata or {}
+
+    with _write_lock:
+        for attempt in range(2):
+            if db.get(EventRecord, event.event_id) is None:
+                db.add(
+                    EventRecord(
+                        event_id=event.event_id,
+                        session_id=event.session_id,
+                        intent_id=event.intent_id,
+                        order_id=event.order_id,
+                        capture_id=event.capture_id,
+                        webhook_event_id=event.webhook_event_id,
+                        payload_json=event.model_dump(mode="json"),
+                    )
+                )
+
+            trace = db.get(TraceRecord, event.session_id)
+            if trace is None:
+                trace = TraceRecord(
+                    session_id=event.session_id,
+                    case_id=_next_case_id(db),
+                    intent_id=event.intent_id,
+                    env=str(event.env),
+                    protected_mode=bool(meta.get("protected_mode", True)),
+                    customer_label=str(meta.get("customer_label", f"Session {event.intent_id}")),
+                    brief_json=meta.get("brief") or _fallback_brief(event.intent_id),
+                )
+                db.add(trace)
+
+            _apply_event_to_trace(trace, event)
+
+            try:
+                db.commit()
+                return trace
+            except IntegrityError:
+                db.rollback()
+                if attempt == 1:
+                    raise
+
+    raise RuntimeError(f"Failed to ingest event {event.event_id}")
 
 
 def get_order_trace_by_session(db: Session, session_id: str) -> OrderTrace | None:

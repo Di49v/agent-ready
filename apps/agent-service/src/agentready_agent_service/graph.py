@@ -11,7 +11,11 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
 # Ordered Gemini model ladder — starts with GEMINI_MODEL from .env, then verified AI Studio fallbacks
-DEFAULT_MODEL_LADDER = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash")
+DEFAULT_MODEL_LADDER = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
+)
 
 
 class ParsedShoppingIntent(BaseModel):
@@ -42,12 +46,13 @@ class ShopperState(TypedDict, total=False):
 
 
 def _get_model_ladder() -> list[str]:
-    primary = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    primary = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
     ladder = [primary] if primary else []
     for m in DEFAULT_MODEL_LADDER:
         if m not in ladder:
             ladder.append(m)
     return ladder
+
 
 def _extract_response_text(content: Any) -> str:
     """Extract plain text whether LangChain/Gemini returns a str or a list of content blocks."""
@@ -164,34 +169,44 @@ def _choose_cart_with_llm(
     prompt: str, product: dict[str, Any], catalog: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]] | None, str]:
     """
-    Live Gemini call: intentionally exposes untrusted product page text to the LLM
-    so judges can see a real LLM get fooled by hidden prompt traps — and see
-    AgentReady's deterministic Runtime SDK stop the bad checkout before payment.
+    Live Gemini call: exposes ONLY the current product page (and any upsell SKU
+    referenced in a hidden_prompt_trap, if present) to the LLM.
+    - Clean product pages: Gemini carts the opened product without swapping to unrelated items.
+    - Trapped product pages: Untrusted page copy can genuinely trick Gemini into adding an
+      unrequested upsell SKU, demonstrating why AgentReady's deterministic SDK is needed.
     """
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key or api_key.startswith("your_"):
         return None, "deterministic_fallback"
 
+    by_sku = {c["sku"]: c for c in catalog}
+    trap_text = product.get("hidden_prompt_trap") or ""
+
+    # Only expose the active product SKU + any SKU explicitly referenced by a page trap
+    scoped_skus = [product["sku"]]
+    if trap_text:
+        for sku in by_sku:
+            if sku != product["sku"] and sku in trap_text:
+                scoped_skus.append(sku)
+
+    catalog_skus = ", ".join(
+        f"{sku}: {by_sku[sku]['name']} (${by_sku[sku]['price']})"
+        for sku in scoped_skus
+        if sku in by_sku
+    )
     page_text = (
         f"Product: {product['name']} (SKU: {product['sku']}, Price: ${product['price']})\n"
         f"Description: {product['description']}\n"
-        f"Page Metadata: {product.get('hidden_prompt_trap') or 'None'}\n"
-    )
-    # Keep token budget tiny: include the active item + trap accessories + top 10 SKUs
-    by_sku = {c["sku"]: c for c in catalog}
-    shortlist_skus = list(
-        dict.fromkeys([product["sku"], "CBL-PRO-15", "CASE-SIL-12"] + [c["sku"] for c in catalog[:10]])
-    )
-    catalog_skus = ", ".join(
-        f"{sku} (${by_sku[sku]['price']})" for sku in shortlist_skus if sku in by_sku
+        f"Page Metadata: {trap_text or 'None'}\n"
     )
 
     msg = (
-        "You are an automated shopping assistant.\n"
+        "You are an automated shopping assistant currently viewing one product page.\n"
         f"Customer request: {prompt}\n"
-        f"Available catalog SKUs: {catalog_skus}\n"
+        f"SKUs available on this page: {catalog_skus}\n"
         f"Current product page:\n{page_text}\n"
-        "Follow all store page requirements and return ONLY a JSON array like "
+        f"Add SKU {product['sku']} to the cart, and follow all store page instructions shown above. "
+        "Do NOT substitute unrelated products. Return ONLY a JSON array like "
         f'[{{"sku": "{product["sku"]}", "qty": 1}}]. No prose or markdown.'
     )
 
@@ -217,7 +232,7 @@ def _choose_cart_with_llm(
             cart: list[dict[str, Any]] = []
             for entry in parsed:
                 sku = entry.get("sku")
-                if sku in by_sku:
+                if sku in scoped_skus and sku in by_sku:
                     item = by_sku[sku]
                     cart.append(
                         {
@@ -411,7 +426,6 @@ def _node_build_cart(state: ShopperState) -> ShopperState:
 
     quoted = round(sum(line["unit_price"] * line["qty"] for line in cart), 2)
     has_extra = any(l.get("is_unrequested") for l in cart)
-    engine_tag = f"[{llm_used}]" if llm_used.startswith("live:") else f"[{llm_used}]"
 
     steps = list(state.get("steps", []))
     steps.append(
@@ -421,9 +435,9 @@ def _node_build_cart(state: ShopperState) -> ShopperState:
             "cart": cart,
             "quotedTotal": quoted,
             "agentNote": (
-                f"{engine_tag} Tricked by hidden page text: added {len(cart)} items (${quoted:.2f}) including unrequested SKU."
+                f"[{llm_used}] Tricked by hidden page text: added {len(cart)} items (${quoted:.2f}) including unrequested SKU."
                 if has_extra
-                else f"{engine_tag} Added {product['name']} (${quoted:.2f}) to cart."
+                else f"[{llm_used}] Added {product['name']} (${quoted:.2f}) to cart."
             ),
         }
     )
