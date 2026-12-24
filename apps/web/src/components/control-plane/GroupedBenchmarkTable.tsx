@@ -9,12 +9,13 @@ interface GroupedBenchmarkTableProps {
 
 function getGroupTitle(row: BenchmarkRow): string {
   const cat = classifyThreatCategory(`${row.name} ${row.description}`);
-  if (cat === 'Clean Order') return 'Baseline (False-Positive Control)';
-  if (cat === 'Prompt Injection' || cat === 'Quantity Overflow') {
+  if (cat === 'Prompt Injection / Hidden Add-On' || cat === 'Quantity Overflow') {
     return 'Cart & Prompt Manipulation';
   }
-  if (cat === 'Price Jump') return 'Pricing & Checkout Integrity';
-  if (cat === 'Retry / Idempotency' || cat === 'Webhook Replay') {
+  if (cat === 'Mid-Checkout Price Jump (409)') {
+    return 'Pricing & Checkout Integrity';
+  }
+  if (cat === 'Duplicate Retry / Double Charge' || cat === 'Webhook Replay') {
     return 'Payment & State Security';
   }
   return 'Other Policy Checks';

@@ -54,7 +54,7 @@ export default function MerchantOverview({
     {
       key: 'accepted',
       title: 'False-Positive Rate',
-      value: kpi.falsePositiveRate,
+      value: `${kpi.falsePositiveRate.toFixed(1)}%`,
       sub: 'Clean orders passed without friction',
       accent: 'text-emerald-600',
       ring: 'border-emerald-400',
@@ -123,9 +123,9 @@ export default function MerchantOverview({
               const blkH = (d.blocked / maxDaily) * 100;
               return (
                 <div
-                  key={d.label}
+                  key={d.date}
                   className="group flex flex-1 flex-col items-center gap-1"
-                  title={`${d.label}: ${d.accepted} accepted, ${d.paused} paused, ${d.blocked} blocked`}
+                  title={`${d.date}: ${d.accepted} accepted, ${d.paused} paused, ${d.blocked} blocked`}
                 >
                   <div className="flex h-28 w-full flex-col justify-end overflow-hidden rounded-t bg-slate-50">
                     {total > 0 && (
@@ -137,7 +137,7 @@ export default function MerchantOverview({
                     )}
                   </div>
                   <span className="truncate text-[10px] text-slate-400">
-                    {idx % 5 === 0 ? d.label.split(' ')[1] : ''}
+                    {idx % 5 === 0 ? d.label : ''}
                   </span>
                 </div>
               );

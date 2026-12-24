@@ -17,6 +17,7 @@ import {
   type TraceItem,
   exportTracesToCSV,
   filterByTimeframe,
+  getFallbackControlPlaneTraces,
   getStatusBucket,
 } from "@/lib/controlPlaneAnalytics";
 import { OrderTimeline } from "./OrderTimeline";
@@ -36,32 +37,82 @@ const TIMEFRAMES: Array<{ key: TimeframeKey; label: string }> = [
   { key: "all", label: "All" },
 ];
 
+function normalizeFastApiStatus(rec: Record<string, unknown>, rawEvents: unknown[]): string {
+  const candidates = [
+    rec.status,
+    rec.state,
+    rec.outcome,
+    rec.verdict,
+    rec.decision,
+    rec.final_verdict,
+    rec.guard_verdict,
+  ]
+    .map((v) => (typeof v === "string" ? v.trim().toUpperCase() : ""))
+    .filter(Boolean);
+
+  const eventText = rawEvents
+    .map((ev) => {
+      const e = (ev ?? {}) as Record<string, unknown>;
+      return `${String(e.verdict ?? "")} ${String(e.status ?? "")} ${String(e.code ?? "")}`;
+    })
+    .join(" ")
+    .toUpperCase();
+
+  const combined = `${candidates.join(" ")} ${eventText}`;
+
+  if (
+    combined.includes("409") ||
+    combined.includes("PAUSED") ||
+    combined.includes("REAPPROVAL") ||
+    combined.includes("PENDING_APPROVAL")
+  ) {
+    return "PAUSED_409";
+  }
+
+  if (
+    combined.includes("PROTECTED_BLOCK") ||
+    combined.includes("BLOCK") ||
+    combined.includes("VIOLATION") ||
+    combined.includes("DENIED") ||
+    combined.includes("REJECT") ||
+    combined.includes("INJECTION") ||
+    combined.includes("OVERFLOW") ||
+    combined.includes("REPLAY")
+  ) {
+    return "PROTECTED_BLOCK";
+  }
+
+  return candidates[0] || "VERIFIED_PAID";
+}
+
 function mapOrderTraceToItem(trace: OrderTrace, index: number): TraceItem {
   const rec = trace as unknown as Record<string, unknown>;
-  const caseId = String(rec.case_id ?? rec.caseId ?? rec.order_id ?? rec.id ?? `AR-${index + 1}`);
-  const status = String(rec.status ?? rec.state ?? rec.outcome ?? "VERIFIED_PAID");
+  const rawEvents = Array.isArray(rec.events) ? rec.events : [];
+  const caseId = String(
+    rec.case_id ?? rec.caseId ?? rec.order_id ?? rec.id ?? `AR-${index + 1}`
+  );
+  const status = normalizeFastApiStatus(rec, rawEvents);
   const prompt = String(
     rec.prompt ?? rec.intent ?? rec.summary ?? rec.description ?? "Checkout intent"
   );
   const quotedAmount = Number(
-    rec.quoted_amount ?? rec.quotedAmount ?? rec.expected_amount ?? 0
+    rec.quoted_amount ?? rec.quotedAmount ?? rec.quoted_total ?? rec.expected_amount ?? 0
   );
   const chargedAmount = Number(
-    rec.charged_amount ?? rec.chargedAmount ?? rec.amount ?? quotedAmount
+    rec.charged_amount ?? rec.chargedAmount ?? rec.charged_total ?? rec.amount ?? 0
   );
   const createdAt =
     typeof (rec.created_at ?? rec.createdAt ?? rec.timestamp) === "string"
       ? String(rec.created_at ?? rec.createdAt ?? rec.timestamp)
       : undefined;
 
-  const rawEvents = Array.isArray(rec.events) ? rec.events : [];
   const events = rawEvents.map((ev) => {
     const e = (ev ?? {}) as Record<string, unknown>;
     return {
       title: String(e.title ?? e.step ?? e.event ?? "Guard check"),
       detail: e.detail ? String(e.detail) : undefined,
       timestamp: e.timestamp ? String(e.timestamp) : undefined,
-      status: e.status ? String(e.status) : undefined,
+      status: e.verdict ? String(e.verdict) : e.status ? String(e.status) : undefined,
     };
   });
 
@@ -88,10 +139,16 @@ function mapBenchmarkToRow(row: BenchmarkScenarioResult, index: number): Benchma
     name: String(rec.name ?? rec.scenario ?? rec.title ?? `Scenario ${index + 1}`),
     description: String(rec.description ?? rec.detail ?? ""),
     unprotectedStatus: String(
-      rec.unprotected_status ?? rec.unprotectedStatus ?? rec.baseline_status ?? "FAILED_VIOLATION"
+      rec.unprotected_status ??
+        rec.unprotectedStatus ??
+        rec.baseline_status ??
+        "FAILED_VIOLATION"
     ),
     protectedStatus: String(
-      rec.protected_status ?? rec.protectedStatus ?? rec.guarded_status ?? "BLOCKED_SAFELY"
+      rec.protected_status ??
+        rec.protectedStatus ??
+        rec.guarded_status ??
+        "BLOCKED_SAFELY"
     ),
     overheadMs: Number.isFinite(overheadRaw) ? overheadRaw : 0,
   };
@@ -104,10 +161,12 @@ export function DashboardShell({
 }: DashboardShellProps) {
   const [tab, setTab] = useState<"traces" | "benchmarks" | "keys">("traces");
   const [traces, setTraces] = useState<OrderTrace[]>(initialTraces);
-  const [benchmarks, setBenchmarks] = useState<BenchmarkScenarioResult[]>(initialBenchmarks);
+  const [benchmarks, setBenchmarks] =
+    useState<BenchmarkScenarioResult[]>(initialBenchmarks);
   const [timeframe, setTimeframe] = useState<TimeframeKey>("30d");
   const [statusBucket, setStatusBucket] = useState<StatusBucket>("all");
   const [useGroupedBenchmarks, setUseGroupedBenchmarks] = useState(true);
+  const [showSampleIfEmpty, setShowSampleIfEmpty] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const handleRefresh = async () => {
@@ -124,9 +183,25 @@ export function DashboardShell({
     }
   };
 
-  const mappedTraces = useMemo(
+  const realMappedTraces = useMemo(
     () => traces.map((t, i) => mapOrderTraceToItem(t, i)),
     [traces]
+  );
+
+  const hasRealStats = useMemo(
+    () =>
+      realMappedTraces.some(
+        (item) =>
+          item.quotedAmount > 0 || item.chargedAmount > 0 || item.events.length > 0
+      ),
+    [realMappedTraces]
+  );
+
+  const usingSampleData = showSampleIfEmpty && !hasRealStats;
+
+  const mappedTraces = useMemo(
+    () => (usingSampleData ? getFallbackControlPlaneTraces() : realMappedTraces),
+    [usingSampleData, realMappedTraces]
   );
 
   const timeFilteredMapped = useMemo(
@@ -136,7 +211,9 @@ export function DashboardShell({
 
   const bucketFilteredMapped = useMemo(() => {
     if (statusBucket === "all") return timeFilteredMapped;
-    return timeFilteredMapped.filter((item) => getStatusBucket(item.status) === statusBucket);
+    return timeFilteredMapped.filter(
+      (item) => getStatusBucket(item.status) === statusBucket
+    );
   }, [timeFilteredMapped, statusBucket]);
 
   const bucketFilteredRawTraces = useMemo(
@@ -149,7 +226,8 @@ export function DashboardShell({
     [benchmarks]
   );
 
-  const timeframeLabel = TIMEFRAMES.find((t) => t.key === timeframe)?.label ?? "Last 30 days";
+  const timeframeLabel =
+    TIMEFRAMES.find((t) => t.key === timeframe)?.label ?? "Last 30 days";
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6">
@@ -183,8 +261,23 @@ export function DashboardShell({
 
           <button
             type="button"
+            onClick={() => setShowSampleIfEmpty((prev) => !prev)}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold ${
+              usingSampleData
+                ? "border-amber-300 bg-amber-50 text-amber-800"
+                : "border-slate-200 bg-white text-slate-700 hover:border-[#7C3AED] hover:text-[#7C3AED]"
+            }`}
+          >
+            {usingSampleData ? "Sample Stats: ON" : "Live Stats"}
+          </button>
+
+          <button
+            type="button"
             onClick={() =>
-              exportTracesToCSV(bucketFilteredMapped, `agentready-${timeframe}-report.csv`)
+              exportTracesToCSV(
+                bucketFilteredMapped,
+                `agentready-${timeframe}-report.csv`
+              )
             }
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-[#7C3AED] hover:text-[#7C3AED]"
           >
@@ -207,7 +300,9 @@ export function DashboardShell({
               type="button"
               onClick={() => setTab("traces")}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 ${
-                tab === "traces" ? "bg-[#7C3AED] text-white" : "text-slate-600 hover:text-slate-900"
+                tab === "traces"
+                  ? "bg-[#7C3AED] text-white"
+                  : "text-slate-600 hover:text-slate-900"
               }`}
             >
               <Activity className="h-3.5 w-3.5" />
@@ -229,7 +324,9 @@ export function DashboardShell({
               type="button"
               onClick={() => setTab("keys")}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 ${
-                tab === "keys" ? "bg-[#7C3AED] text-white" : "text-slate-600 hover:text-slate-900"
+                tab === "keys"
+                  ? "bg-[#7C3AED] text-white"
+                  : "text-slate-600 hover:text-slate-900"
               }`}
             >
               <KeyRound className="h-3.5 w-3.5" />
