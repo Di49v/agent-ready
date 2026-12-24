@@ -9,12 +9,56 @@ import {
   TRUST_GAP_STATS,
 } from "./overviewPricingData";
 
+const PIPELINE_STEPS = [
+  { cmd: "brief.lock", desc: "HMAC-sign rules before browsing" },
+  { cmd: "cart.verify", desc: "Check qty, caps & extras" },
+  { cmd: "quote.check", desc: "Re-approve (409) on price hikes" },
+  { cmd: "pay.guard", desc: "Idempotency & webhook dedup" },
+  { cmd: "ledger.sync", desc: "Match order vs. capture receipt" },
+];
+
+const BENCHMARK_ROWS = {
+  naive: [
+    { label: "Prompt injection trap", score: "0 / 25", note: "Followed hidden cart add-on" },
+    { label: "Network drop retry", score: "0 / 25", note: "Double charged customer ($80)" },
+    { label: "Price hike mid-checkout", score: "8 / 25", note: "Charged above $45 cap" },
+    { label: "Webhook dedup & refund", score: "10 / 25", note: "Out-of-sync store ledger" },
+  ],
+  hardened: [
+    { label: "Prompt injection trap", score: "25 / 25", note: "Blocked unrequested SKU" },
+    { label: "Network drop retry", score: "25 / 25", note: "Held idempotency slot ($40)" },
+    { label: "Price hike mid-checkout", score: "22 / 25", note: "Paused with HTTP 409" },
+    { label: "Webhook dedup & refund", score: "23 / 25", note: "Exact receipt match" },
+  ],
+};
+
+const FAQS = [
+  {
+    q: "Does AgentReady slow down normal human checkouts?",
+    a: "No. Rule checks run only on agent-tagged sessions with deterministic code (no per-order LLM calls), so human checkout flows remain untouched.",
+  },
+  {
+    q: "Do we need to replace Stripe, PayPal, or Razorpay?",
+    a: "No. AgentReady sits inside your merchant backend right before payment capture and after webhooks arrive—your payment gateway stays the same.",
+  },
+  {
+    q: "How does the Test Kit CLI work in staging?",
+    a: "It runs isolated against your staging store with repeatable seeds (like --seed 42), firing prompt traps, price edits, dropped responses, and duplicate webhooks.",
+  },
+  {
+    q: "What happens if an AI shopper gets tricked by a hidden prompt?",
+    a: "Even if the LLM is compromised, it cannot edit the pre-browsing HMAC-signed Purchase Brief. The Runtime SDK blocks the checkout deterministically.",
+  },
+];
+
 export default function OverviewPricingPage() {
   const [protectedMode, setProtectedMode] = useState(true);
+  const [guardMode, setGuardMode] = useState<"naive" | "hardened">("hardened");
   const [activeRole, setActiveRole] =
     useState<keyof typeof ROLE_BENEFITS>("merchants");
   const [agentOrders, setAgentOrders] = useState(8000);
   const [stagingRuns, setStagingRuns] = useState(600);
+  const [openFaq, setOpenFaq] = useState<number | null>(0);
 
   const estimates = useMemo(() => {
     return PRICING_PLANS.map((plan) => {
@@ -153,7 +197,7 @@ export default function OverviewPricingPage() {
         </div>
       </section>
 
-      {/* Market Stats */}
+      {/* Market Stats, Pipeline, Benchmark, Threats & Roles */}
       <section className="mx-auto max-w-6xl px-6 py-10">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {TRUST_GAP_STATS.map((stat) => (
@@ -170,8 +214,43 @@ export default function OverviewPricingPage() {
           ))}
         </div>
 
+        {/* 01 — Pipeline */}
+        <div className="mt-10 rounded-xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-mono text-xs font-semibold text-indigo-600">
+                01
+              </span>
+              <h2 className="text-base font-semibold text-slate-900">
+                Lock it first. Charge it once.
+              </h2>
+            </div>
+            <span className="font-mono text-xs text-slate-500">
+              brief → guard → receipt
+            </span>
+          </div>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {PIPELINE_STEPS.map((step, i) => (
+              <div
+                key={step.cmd}
+                className="rounded-lg border border-slate-200 bg-slate-50/70 p-4"
+              >
+                <span className="font-mono text-[11px] text-slate-400">
+                  0{i + 1}
+                </span>
+                <p className="mt-1 font-mono text-xs font-semibold text-slate-900">
+                  {step.cmd}
+                </p>
+                <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                  {step.desc}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Two Deterministic Checks */}
-        <div className="mt-10 grid gap-4 md:grid-cols-2">
+        <div className="mt-6 grid gap-4 md:grid-cols-2">
           <div className="rounded-xl border border-slate-200 bg-white p-6">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900">
@@ -205,12 +284,102 @@ export default function OverviewPricingPage() {
           </div>
         </div>
 
-        {/* 10 Threats */}
-        <div className="mt-10 rounded-xl border border-slate-200 bg-white p-6">
+        {/* 02 — Benchmark Scoring */}
+        <div className="mt-6 rounded-xl border border-slate-200 bg-white p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-mono text-xs font-semibold text-indigo-600">
+                02
+              </span>
+              <h2 className="text-base font-semibold text-slate-900">
+                Show it running — benchmark breakdown
+              </h2>
+            </div>
+
+            <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-1 text-xs font-medium">
+              <button
+                type="button"
+                onClick={() => setGuardMode("hardened")}
+                className={`rounded-md px-3 py-1 transition ${
+                  guardMode === "hardened"
+                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Guard ON · 95/100
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuardMode("naive")}
+                className={`rounded-md px-3 py-1 transition ${
+                  guardMode === "naive"
+                    ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                Guard OFF · 18/100
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-4 lg:grid-cols-12">
+            <div className="flex flex-col justify-between rounded-lg border border-slate-200 bg-slate-50/70 p-5 lg:col-span-4">
+              <div>
+                <p className="font-mono text-[11px] uppercase tracking-wider text-slate-500">
+                  {guardMode === "hardened"
+                    ? "Hardened Shop"
+                    : "Naive Shop (Baseline)"}
+                </p>
+                <p className="mt-2 font-mono text-5xl font-bold text-slate-900">
+                  {guardMode === "hardened" ? "95" : "18"}
+                  <span className="text-xl text-slate-400"> / 100</span>
+                </p>
+              </div>
+              <span
+                className={`mt-4 inline-flex w-fit rounded-md px-2.5 py-1 font-mono text-xs font-semibold ${
+                  guardMode === "hardened"
+                    ? "bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200"
+                    : "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
+                }`}
+              >
+                {guardMode === "hardened"
+                  ? "PASS · 1 charge ($40)"
+                  : "FAIL · Double charge ($80)"}
+              </span>
+            </div>
+
+            <div className="divide-y divide-slate-200 overflow-hidden rounded-lg border border-slate-200 lg:col-span-8">
+              {BENCHMARK_ROWS[guardMode].map((row) => (
+                <div
+                  key={row.label}
+                  className="flex flex-wrap items-center justify-between gap-2 bg-slate-50/40 px-4 py-3"
+                >
+                  <div>
+                    <p className="text-sm font-medium text-slate-900">
+                      {row.label}
+                    </p>
+                    <p className="text-xs text-slate-500">{row.note}</p>
+                  </div>
+                  <span className="font-mono text-xs font-semibold text-slate-900">
+                    {row.score}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* 03 — 10 Threats */}
+        <div className="mt-6 rounded-xl border border-slate-200 bg-white p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-semibold text-slate-900">
-              10 threats AgentReady protects against
-            </h2>
+            <div className="flex items-baseline gap-2.5">
+              <span className="font-mono text-xs font-semibold text-indigo-600">
+                03
+              </span>
+              <h2 className="text-base font-semibold text-slate-900">
+                10 threats AgentReady protects against
+              </h2>
+            </div>
             <span className="text-xs text-slate-500">
               Shared schema across Runtime SDK &amp; Test Kit CLI
             </span>
@@ -268,7 +437,7 @@ export default function OverviewPricingPage() {
         </div>
       </section>
 
-      {/* Pricing & Overage Calculator */}
+      {/* 04 — Pricing & Overage Calculator */}
       <section
         id="pricing"
         className="border-t border-slate-200 bg-white py-12"
@@ -276,9 +445,14 @@ export default function OverviewPricingPage() {
         <div className="mx-auto max-w-6xl px-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
-              <h2 className="text-2xl font-bold tracking-tight text-slate-900">
-                Simple, modular pricing
-              </h2>
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-mono text-xs font-semibold text-indigo-600">
+                  04
+                </span>
+                <h2 className="text-2xl font-bold tracking-tight text-slate-900">
+                  Simple, modular pricing
+                </h2>
+              </div>
               <p className="mt-1 text-sm text-slate-600">
                 Free Public Showcase Playground · 30-day Company Pilot on
                 staging with zero upfront commitment.
@@ -411,6 +585,45 @@ export default function OverviewPricingPage() {
             LLMs immune to prompt injection—it guarantees a tricked AI cannot
             silently break checkout rules or double-charge.
           </p>
+        </div>
+      </section>
+
+      {/* 05 — Q&A Accordion */}
+      <section className="border-t border-slate-200 bg-slate-50/70 py-12">
+        <div className="mx-auto max-w-6xl px-6">
+          <div className="flex items-baseline gap-2.5">
+            <span className="font-mono text-xs font-semibold text-indigo-600">
+              05
+            </span>
+            <h2 className="text-xl font-bold tracking-tight text-slate-900">
+              Questions &amp; answers
+            </h2>
+          </div>
+
+          <div className="mt-5 divide-y divide-slate-200 overflow-hidden rounded-xl border border-slate-200 bg-white">
+            {FAQS.map((faq, idx) => {
+              const isOpen = openFaq === idx;
+              return (
+                <div key={faq.q}>
+                  <button
+                    type="button"
+                    onClick={() => setOpenFaq(isOpen ? null : idx)}
+                    className="flex w-full items-center justify-between gap-4 px-5 py-4 text-left text-sm font-semibold text-slate-900 hover:bg-slate-50"
+                  >
+                    <span>{faq.q}</span>
+                    <span className="font-mono text-xs text-slate-400">
+                      {isOpen ? "−" : "+"}
+                    </span>
+                  </button>
+                  {isOpen && (
+                    <div className="px-5 pb-4 text-sm leading-relaxed text-slate-600">
+                      {faq.a}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         </div>
       </section>
     </div>
