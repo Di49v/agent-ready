@@ -1,8 +1,8 @@
-// 70/30 Playground Orchestrator (Real Storefront + AI Sidebar)
+// 70/30 Playground Orchestrator (Real Storefront + AI Sidebar + Opt-in Guided Tour)
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, RotateCcw } from "lucide-react";
+import { Compass, Eye, EyeOff, RotateCcw } from "lucide-react";
 import {
   USE_MOCKS,
   fetchOrderTraceBySession,
@@ -20,6 +20,7 @@ import { GuardToggle } from "@/components/ui/GuardToggle";
 import { buildCustomPromptSteps, PLAYGROUND_PRESETS, type PlaybackStep } from "./presets";
 import { StorefrontPane } from "./panes/StorefrontPane";
 import { CopilotSidebar } from "./panes/CopilotSidebar";
+import { PlaygroundTour } from "./PlaygroundTour";
 
 interface PlaygroundShellProps {
   initialCatalog: CatalogItem[];
@@ -41,6 +42,12 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
 
   const [protectedMode, setProtectedMode] = useState(true);
   const [showTraps, setShowTraps] = useState(true);
+
+  // Tour & Sidebar UX state
+  const [tourOpen, setTourOpen] = useState(false);
+  const [sidebarTab, setSidebarTab] = useState<"chat" | "sdk">("chat");
+  const [highlightPrompt, setHighlightPrompt] = useState(false);
+  const promptInputRef = useRef<HTMLInputElement | null>(null);
 
   // Storefront UI state
   const [stage, setStage] = useState<StoreStage>("catalog");
@@ -104,6 +111,28 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   const resetRun = () => {
     cancelInFlight();
     clearViewState(true);
+  };
+
+  const handleTrySamplePrompt = (samplePrompt: string) => {
+    setTourOpen(false);
+    resetRun();
+    setPresetIdx(null);
+    setPrompt(samplePrompt);
+    setBrief((prev) => ({
+      ...prev,
+      maximum_total: 35,
+      allow_extras: false,
+      items: prev.items.map((it) => ({ ...it, max_price: 35 })),
+    }));
+    setSidebarTab("chat");
+    setHighlightPrompt(true);
+
+    const focusTimer = setTimeout(() => {
+      promptInputRef.current?.focus();
+      promptInputRef.current?.select();
+    }, 80);
+    const pulseTimer = setTimeout(() => setHighlightPrompt(false), 2400);
+    timersRef.current.push(focusTimer, pulseTimer);
   };
 
   const syncLiveTelemetry = async (sessionId: string, expectedSeq: number) => {
@@ -277,7 +306,9 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     const mySeq = runSeqRef.current;
     setPaused409(undefined);
     setCheckoutStatus("checking");
-    setAgentBanner(approved ? `Processing re-approved payment ($${pending.newPrice})...` : "Cancelling order...");
+    setAgentBanner(
+      approved ? `Processing re-approved payment ($${pending.newPrice})...` : "Cancelling order..."
+    );
 
     let finalCharged = approved ? pending.newPrice : 0;
 
@@ -358,7 +389,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
       {/* Slim Demo Control Bar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-[#F8FAFC] px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div data-tour="presets-bar" className="flex flex-wrap items-center gap-1.5">
           <span className="mr-1 text-xs font-bold text-slate-700">Live Presets:</span>
           {PLAYGROUND_PRESETS.map((p, idx) => (
             <button
@@ -379,6 +410,15 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            onClick={() => setTourOpen(true)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-purple-300 bg-[#F5F3FF] px-3 py-1.5 text-xs font-bold text-[#7C3AED] transition hover:bg-purple-100"
+          >
+            <Compass className="h-3.5 w-3.5" />
+            Start Tour
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowTraps((s) => !s)}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-[#7C3AED] hover:text-[#7C3AED]"
           >
@@ -386,13 +426,15 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
             {showTraps ? "Hide Traps" : "X-Ray Traps"}
           </button>
 
-          <GuardToggle
-            enabled={protectedMode}
-            onChange={(next) => {
-              setProtectedMode(next);
-              resetRun();
-            }}
-          />
+          <div data-tour="guard-toggle">
+            <GuardToggle
+              enabled={protectedMode}
+              onChange={(next) => {
+                setProtectedMode(next);
+                resetRun();
+              }}
+            />
+          </div>
 
           <button
             type="button"
@@ -407,7 +449,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
 
       {/* 70% Storefront (Left) + 30% AI Copilot Sidebar (Right) */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        <div className="lg:col-span-8">
+        <div data-tour="storefront" className="lg:col-span-8">
           <StorefrontPane
             catalog={catalog}
             stage={stage}
@@ -458,9 +500,19 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
             agentNotes={agentNotes}
             events={events}
             isRunning={isRunning}
+            activeTab={sidebarTab}
+            onTabChange={setSidebarTab}
+            promptInputRef={promptInputRef}
+            highlightPrompt={highlightPrompt}
           />
         </div>
       </div>
+
+      <PlaygroundTour
+        open={tourOpen}
+        onClose={() => setTourOpen(false)}
+        onTrySamplePrompt={handleTrySamplePrompt}
+      />
     </div>
   );
 }

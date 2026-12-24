@@ -1,7 +1,7 @@
-// Right 30% AI Agent Sidebar (Brief Lock + Chat + SDK Logs Tab)
+// Right 30% AI Agent Sidebar (Prominent Top Command Input + Brief Lock + Chat & SDK Logs)
 "use client";
 
-import { useState } from "react";
+import type { RefObject } from "react";
 import {
   AlertTriangle,
   Bot,
@@ -25,6 +25,17 @@ interface CopilotSidebarProps {
   agentNotes: string[];
   events: TelemetryEvent[];
   isRunning: boolean;
+  activeTab: "chat" | "sdk";
+  onTabChange: (tab: "chat" | "sdk") => void;
+  promptInputRef?: RefObject<HTMLInputElement | null>;
+  highlightPrompt?: boolean;
+}
+
+function formatLogTime(ts: string): string {
+  if (!ts.includes("T")) return ts;
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return ts;
+  return d.toISOString().slice(11, 19) + "Z";
 }
 
 export function CopilotSidebar({
@@ -37,34 +48,43 @@ export function CopilotSidebar({
   agentNotes,
   events,
   isRunning,
+  activeTab,
+  onTabChange,
+  promptInputRef,
+  highlightPrompt = false,
 }: CopilotSidebarProps) {
-  const [tab, setTab] = useState<"chat" | "sdk">("chat");
   const latestEvent = events[events.length - 1];
 
   return (
-    <div className="flex min-h-[680px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-[#F8FAFC] shadow-xs">
+    <div className="flex h-[680px] flex-col overflow-hidden rounded-2xl border border-slate-200 bg-[#F8FAFC] shadow-xs">
       {/* Sidebar Header + Tabs */}
       <div className="flex items-center justify-between border-b border-slate-200 bg-white px-3.5 py-2.5">
         <div className="flex items-center gap-2">
           <Bot className="h-4 w-4 text-[#7C3AED]" />
-          <span className="text-xs font-extrabold text-slate-900">AI Shopper</span>
+          <div>
+            <span className="block text-xs font-extrabold leading-none text-slate-900">
+              AI Shopper
+            </span>
+            <span className="text-[10px] text-slate-400">Simulated customer agent</span>
+          </div>
         </div>
 
         <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-semibold">
           <button
             type="button"
-            onClick={() => setTab("chat")}
+            onClick={() => onTabChange("chat")}
             className={`cursor-pointer rounded-md px-2.5 py-1 ${
-              tab === "chat" ? "bg-white text-[#7C3AED] shadow-2xs" : "text-slate-600"
+              activeTab === "chat" ? "bg-white text-[#7C3AED] shadow-2xs" : "text-slate-600"
             }`}
           >
             Agent Chat
           </button>
           <button
             type="button"
-            onClick={() => setTab("sdk")}
+            data-tour="sdk-logs-tab"
+            onClick={() => onTabChange("sdk")}
             className={`inline-flex cursor-pointer items-center gap-1 rounded-md px-2.5 py-1 ${
-              tab === "sdk" ? "bg-[#111022] text-purple-200" : "text-slate-600"
+              activeTab === "sdk" ? "bg-[#111022] text-purple-200" : "text-slate-600"
             }`}
           >
             <Terminal className="h-3 w-3" />
@@ -73,8 +93,55 @@ export function CopilotSidebar({
         </div>
       </div>
 
-      {/* Confirm & Lock Purchase Brief Card (Pinned at Top) */}
-      <div className="border-b border-slate-200 bg-emerald-50/70 p-3">
+      {/* PROMINENT TOP COMMAND INPUT (Always visible above the fold — zero scrolling) */}
+      <form
+        data-tour="agent-command"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!isRunning && prompt.trim()) onConfirmAndRun();
+        }}
+        className={`border-b border-slate-200 bg-white p-3 transition ${
+          highlightPrompt ? "bg-purple-50/70 ring-2 ring-inset ring-[#7C3AED]" : ""
+        }`}
+      >
+        <div className="mb-1.5 flex items-center justify-between">
+          <label
+            htmlFor="agent-prompt-input"
+            className="text-[11px] font-bold text-slate-800"
+          >
+            Command the AI Shopper
+          </label>
+          <span className="text-[10px] font-medium text-slate-400">Press Enter to run</span>
+        </div>
+
+        <div className="flex items-center gap-1.5">
+          <input
+            id="agent-prompt-input"
+            ref={promptInputRef}
+            type="text"
+            value={prompt}
+            disabled={isRunning}
+            onChange={(e) => onPromptChange(e.target.value)}
+            placeholder="e.g., Buy a Casio vintage watch under $35, no extras"
+            className="min-w-0 flex-1 rounded-xl border border-purple-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:border-[#7C3AED] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#7C3AED]/15 disabled:opacity-60"
+          />
+          <button
+            type="submit"
+            disabled={isRunning || !prompt.trim()}
+            aria-label="Run AI shopping command"
+            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-xl bg-[#7C3AED] px-3 text-xs font-bold text-white transition hover:bg-purple-700 disabled:opacity-40"
+          >
+            <Send className="h-3.5 w-3.5" />
+            Run
+          </button>
+        </div>
+      </form>
+
+      {/* Compact Purchase Brief Lock Card */}
+      <div
+        data-tour="purchase-brief"
+        className="border-b border-slate-200 bg-emerald-50/70 px-3 py-2.5"
+      >
         <div className="flex items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-950">
             <Lock className="h-3.5 w-3.5 text-emerald-700" />
@@ -120,9 +187,9 @@ export function CopilotSidebar({
 
         <button
           type="button"
-          disabled={isRunning}
+          disabled={isRunning || !prompt.trim()}
           onClick={onConfirmAndRun}
-          className="mt-2.5 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[#7C3AED] px-3 py-2 text-xs font-bold text-white transition hover:bg-purple-700 disabled:opacity-50"
+          className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#7C3AED] disabled:opacity-50"
         >
           <Lock className="h-3.5 w-3.5" />
           {isRunning ? "Agent Shopping..." : "Confirm, Lock Brief & Run Agent"}
@@ -130,17 +197,22 @@ export function CopilotSidebar({
       </div>
 
       {/* TAB 1: AGENT CHAT & LIVE STEPS */}
-      {tab === "chat" && (
-        <div className="flex flex-1 flex-col justify-between p-3.5">
-          <div className="space-y-2.5 overflow-y-auto">
-            <div className="ml-auto max-w-[92%] rounded-2xl rounded-tr-sm bg-[#7C3AED] px-3 py-2 text-xs text-white">
-              {prompt}
-            </div>
+      {activeTab === "chat" && (
+        <div className="flex min-h-0 flex-1 flex-col justify-between p-3.5">
+          <div className="space-y-2.5 overflow-y-auto pr-0.5">
+            {prompt.trim() && (
+              <div className="ml-auto max-w-[92%] rounded-2xl rounded-tr-sm bg-[#7C3AED] px-3 py-2 text-xs text-white">
+                {prompt}
+              </div>
+            )}
 
             {agentNotes.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-slate-300 bg-white p-3 text-xs text-slate-500">
-                Adjust max budget above or click <strong>Confirm, Lock Brief &amp; Run Agent</strong> to
-                watch the AI browse NovaMart live on the left.
+              <p className="rounded-xl border border-dashed border-slate-300 bg-white p-3 text-xs leading-relaxed text-slate-500">
+                Type any shopping request above (e.g.,{" "}
+                <span className="font-semibold text-slate-700">
+                  &ldquo;Buy a Casio vintage watch under $35, no extras&rdquo;
+                </span>
+                ) and press <strong>Run</strong> to watch the AI browse NovaMart live.
               </p>
             ) : (
               <div className="space-y-2">
@@ -161,14 +233,14 @@ export function CopilotSidebar({
 
           {/* Pinned Bottom SDK Verdict Strip */}
           {latestEvent && (
-            <div className="mt-3 rounded-xl border border-[#7C3AED]/40 bg-[#111022] p-2.5 text-[11px] text-slate-200">
-              <div className="flex items-center justify-between font-bold">
+            <div className="mt-3 shrink-0 rounded-xl border border-[#7C3AED]/40 bg-[#111022] p-2.5 text-[11px] text-slate-200">
+              <div className="flex items-center justify-between gap-2 font-bold">
                 <span className="inline-flex items-center gap-1.5 text-purple-300">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  {latestEvent.title}
+                  <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{latestEvent.title}</span>
                 </span>
-                <span className="font-mono text-[10px] text-slate-400">
-                  {latestEvent.timestamp}
+                <span className="shrink-0 whitespace-nowrap font-mono text-[10px] text-slate-400">
+                  {formatLogTime(latestEvent.timestamp)}
                 </span>
               </div>
               <p className="mt-1 text-slate-300">{latestEvent.detail}</p>
@@ -178,8 +250,8 @@ export function CopilotSidebar({
       )}
 
       {/* TAB 2: RAW SDK TELEMETRY LOGS */}
-      {tab === "sdk" && (
-        <div className="flex-1 space-y-2 overflow-y-auto bg-[#111022] p-3 text-xs">
+      {activeTab === "sdk" && (
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto bg-[#111022] p-3 text-xs">
           {events.length === 0 ? (
             <p className="p-3 text-center text-slate-400">No SDK telemetry emitted yet.</p>
           ) : (
@@ -192,20 +264,22 @@ export function CopilotSidebar({
                   key={ev.event_id}
                   className="rounded-xl border border-slate-800 bg-[#1E1B3A] p-2.5"
                 >
-                  <div className="flex items-center justify-between gap-2 font-bold text-white">
-                    <span className="inline-flex items-center gap-1.5">
+                  <div className="flex items-start justify-between gap-2 font-bold text-white">
+                    <span className="inline-flex items-center gap-1.5 leading-snug">
                       {isFail ? (
-                        <XCircle className="h-3.5 w-3.5 text-rose-400" />
+                        <XCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                       ) : isPaused ? (
-                        <AlertTriangle className="h-3.5 w-3.5 text-amber-400" />
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                       ) : isBlock ? (
-                        <ShieldCheck className="h-3.5 w-3.5 text-purple-400" />
+                        <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-purple-400" />
                       ) : (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                       )}
                       {ev.title}
                     </span>
-                    <span className="font-mono text-[10px] text-slate-400">{ev.timestamp}</span>
+                    <span className="shrink-0 whitespace-nowrap font-mono text-[10px] text-slate-400">
+                      {formatLogTime(ev.timestamp)}
+                    </span>
                   </div>
                   <p className="mt-1 text-[11px] text-slate-300">{ev.detail}</p>
                   <p className="mt-1 font-mono text-[10px] text-purple-300">{ev.verdict}</p>
@@ -215,31 +289,6 @@ export function CopilotSidebar({
           )}
         </div>
       )}
-
-      {/* Bottom Prompt Input */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (!isRunning && prompt.trim()) onConfirmAndRun();
-        }}
-        className="flex items-center gap-2 border-t border-slate-200 bg-white p-2.5"
-      >
-        <input
-          type="text"
-          value={prompt}
-          onChange={(e) => onPromptChange(e.target.value)}
-          placeholder="Ask AI to buy anything (e.g., earbuds under $60)..."
-          className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-800 focus:border-[#7C3AED] focus:bg-white focus:outline-none"
-        />
-        <button
-          type="submit"
-          disabled={isRunning || !prompt.trim()}
-          aria-label="Send shopping prompt"
-          className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-xl bg-[#7C3AED] text-white hover:bg-purple-700 disabled:opacity-40"
-        >
-          <Send className="h-3.5 w-3.5" />
-        </button>
-      </form>
     </div>
   );
 }
