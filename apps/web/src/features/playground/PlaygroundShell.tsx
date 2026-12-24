@@ -2,7 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Eye, EyeOff, RotateCcw } from "lucide-react";
+import { Eye, EyeOff, MessageSquare, RotateCcw } from "lucide-react";
 import {
   USE_MOCKS,
   fetchOrderTraceBySession,
@@ -64,6 +64,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [paused409, setPaused409] = useState<Paused409State | undefined>(undefined);
 
+  const chatRef = useRef<HTMLDivElement | null>(null);
   const timersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const runSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
@@ -215,7 +216,6 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
       );
       if (mySeq !== runSeqRef.current) return;
 
-      // Sync newly discovered Channel3 items and the parsed/signed PurchaseBrief into UI state
       if (Array.isArray(data.catalog) && data.catalog.length > 0) {
         setCatalog(data.catalog as CatalogItem[]);
       }
@@ -277,7 +277,9 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     const mySeq = runSeqRef.current;
     setPaused409(undefined);
     setCheckoutStatus("checking");
-    setAgentBanner(approved ? `Processing re-approved payment ($${pending.newPrice})...` : "Cancelling order...");
+    setAgentBanner(
+      approved ? `Processing re-approved payment ($${pending.newPrice})...` : "Cancelling order..."
+    );
 
     let finalCharged = approved ? pending.newPrice : 0;
 
@@ -402,6 +404,15 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
             <RotateCcw className="h-3.5 w-3.5" />
             Reset
           </button>
+
+          <button
+            type="button"
+            onClick={() => chatRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[#7C3AED]/30 bg-[#F5F3FF] px-3 py-1.5 text-xs font-semibold text-[#7C3AED] hover:bg-[#EDE9FE] lg:hidden"
+          >
+            <MessageSquare className="h-3.5 w-3.5" />
+            Jump to Chat
+          </button>
         </div>
       </div>
 
@@ -437,7 +448,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
           />
         </div>
 
-        <div className="lg:col-span-4">
+        <div ref={chatRef} className="lg:col-span-4 lg:sticky lg:top-20 lg:self-start">
           <CopilotSidebar
             prompt={prompt}
             onPromptChange={(val) => {
