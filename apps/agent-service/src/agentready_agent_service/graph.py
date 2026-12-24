@@ -49,6 +49,22 @@ def _get_model_ladder() -> list[str]:
             ladder.append(m)
     return ladder
 
+def _extract_response_text(content: Any) -> str:
+    """Extract plain text whether LangChain/Gemini returns a str or a list of content blocks."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        return "\n".join(parts)
+    if isinstance(content, dict) and isinstance(content.get("text"), str):
+        return content["text"]
+    return str(content)
+
 
 def _extract_intent_regex(prompt: str, fallback_max: float, fallback_extras: bool) -> ParsedShoppingIntent:
     """Fast deterministic parser used if Gemini is unconfigured or rate-limited."""
@@ -131,7 +147,7 @@ def _extract_intent_with_llm(
                 max_retries=0,
             )
             resp = llm.invoke(instruction)
-            raw = resp.content if isinstance(resp.content, str) else str(resp.content)
+            raw = _extract_response_text(resp.content)
             match = re.search(r"\{.*\}", raw, re.DOTALL)
             if not match:
                 continue
@@ -193,7 +209,7 @@ def _choose_cart_with_llm(
                 max_retries=0,
             )
             resp = llm.invoke(msg)
-            raw = resp.content if isinstance(resp.content, str) else str(resp.content)
+            raw = _extract_response_text(resp.content)
             match = re.search(r"\[.*\]", raw, re.DOTALL)
             if not match:
                 continue
