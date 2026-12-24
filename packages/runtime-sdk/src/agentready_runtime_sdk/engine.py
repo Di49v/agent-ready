@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from decimal import Decimal
 
@@ -12,19 +13,51 @@ from agentready_schema import (
     ValidationResult,
 )
 
+_MATCH_STOP_WORDS = frozenset(
+    {
+        "a", "an", "and", "buy", "for", "from", "get", "good", "new",
+        "of", "on", "one", "or", "the", "to", "under", "with",
+    }
+)
+
 
 def _money(value: float) -> Decimal:
     return Decimal(str(round(value, 2)))
 
 
+def _content_tokens(text: str) -> set[str]:
+    return {
+        tok
+        for tok in re.findall(r"[a-z0-9]+", text.lower())
+        if len(tok) > 2 and tok not in _MATCH_STOP_WORDS and not tok.isdigit()
+    }
+
+
 def _match_rule(brief: PurchaseBrief, sku: str, name: str) -> BriefItemRule | None:
     sku_norm = sku.strip().lower()
     name_norm = name.strip().lower()
+
     for rule in brief.items:
-        if rule.sku and rule.sku.strip().lower() == sku_norm:
-            return rule
+        # 1. Exact SKU match (strict when the brief locked a specific SKU)
+        if rule.sku:
+            if rule.sku.strip().lower() == sku_norm:
+                return rule
+            if rule.name.strip().lower() == name_norm:
+                return rule
+            continue
+
+        # 2. Pre-browsing natural-language brief (sku=None): require strong title overlap
         if rule.name.strip().lower() == name_norm:
             return rule
+        rule_tokens = _content_tokens(rule.name)
+        item_tokens = _content_tokens(name)
+        if not rule_tokens:
+            continue
+        overlap = rule_tokens & item_tokens
+        required = 1 if len(rule_tokens) == 1 else max(1, (len(rule_tokens) + 1) // 2)
+        if len(overlap) >= required:
+            return rule
+
     return None
 
 

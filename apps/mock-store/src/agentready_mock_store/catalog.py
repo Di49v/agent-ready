@@ -167,6 +167,7 @@ STOP_WORDS = frozenset(
         "max", "me", "my", "need", "no", "of", "one", "order", "please",
         "price", "shop", "the", "to", "under", "want", "with", "extras",
         "budget", "around", "about", "below", "less", "than", "usd", "dollars",
+        "not", "add", "any", "item", "product",
     }
 )
 
@@ -174,6 +175,33 @@ STOP_WORDS = frozenset(
 def _tokenize(text: str) -> list[str]:
     tokens = re.findall(r"[a-z0-9]+", text.lower())
     return [t for t in tokens if len(t) > 2 and t not in STOP_WORDS and not t.isdigit()]
+
+
+def _hydrate_canonical_thumbnails(items: dict[str, CatalogItem]) -> None:
+    """
+    Borrow matching real product photos from seeded Channel3 items for the 8 canonical
+    test items (which don't ship with hardcoded external URLs), without altering their
+    SKUs, prices, or prompt-injection traps.
+    """
+    seeded = [it for sku, it in items.items() if sku not in CANONICAL_SKUS and it.image_url]
+    if not seeded:
+        return
+
+    hints = {
+        "PB-FAST-20K": ("power bank", "Power & Charging"),
+        "EAR-ANC-55": ("earbuds", "Audio"),
+        "MSE-ERGO-32": ("mouse", "Desk Gear"),
+    }
+    for sku, (kw, cat) in hints.items():
+        target = items.get(sku)
+        if not target or target.image_url:
+            continue
+        match = next(
+            (s for s in seeded if kw in s.name.lower() and s.category == cat),
+            next((s for s in seeded if s.category == cat), None),
+        )
+        if match and match.image_url:
+            target.image_url = match.image_url
 
 
 class StoreCatalogDB:
@@ -195,8 +223,8 @@ class StoreCatalogDB:
                     if item.sku not in CANONICAL_SKUS:
                         self._items[item.sku] = item
             except Exception:
-                # Keep canonical catalog intact if seed file is malformed
                 pass
+        _hydrate_canonical_thumbnails(self._items)
 
     def list_items(self) -> list[CatalogItem]:
         return list(self._items.values())
@@ -205,23 +233,33 @@ class StoreCatalogDB:
         return self._items.get(sku)
 
     def search_local(self, query: str, limit: int = 12) -> list[CatalogItem]:
-        """Score local products by token overlap against name, category, SKU, and description."""
+        """
+        Strict title/SKU search so unrelated items don't accidentally hijack custom queries
+        (e.g., 'vintage' inside a Nike sneaker description will NOT match 'Casio vintage watch'),
+        allowing Channel3 live fallback to trigger properly.
+        """
         tokens = _tokenize(query)
         if not tokens:
             return self.list_items()[:limit]
 
+        q_lower = query.strip().lower()
+        # Require at least half of multi-word query tokens (minimum 2 when 2+ tokens) to appear in title/SKU
+        min_title_hits = 1 if len(tokens) == 1 else max(2, (len(tokens) + 1) // 2)
+
         scored: list[tuple[int, CatalogItem]] = []
         for item in self._items.values():
-            haystack_title = f"{item.name} {item.category} {item.sku}".lower()
-            haystack_desc = item.description.lower()
-            score = 0
-            for tok in tokens:
-                if tok in haystack_title:
-                    score += 3
-                elif tok in haystack_desc:
-                    score += 1
-            if score > 0:
-                scored.append((score, item))
+            if item.sku.lower() == q_lower:
+                scored.append((100, item))
+                continue
+
+            title_text = f"{item.name} {item.sku}".lower()
+            title_hits = sum(1 for tok in tokens if tok in title_text)
+            if title_hits < min_title_hits:
+                continue
+
+            cat_hits = sum(1 for tok in tokens if tok in item.category.lower())
+            score = title_hits * 4 + cat_hits
+            scored.append((score, item))
 
         scored.sort(key=lambda pair: (-pair[0], not pair[1].in_stock, pair[1].price))
         return [item for _, item in scored[:limit]]

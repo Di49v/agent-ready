@@ -1,17 +1,15 @@
 from __future__ import annotations
 
+import hmac
 import os
 from contextlib import asynccontextmanager
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
-import hmac
-from fastapi import Depends, FastAPI, Header, HTTPException
-
 
 from agentready_schema import (
     BenchmarkScenarioResult,
@@ -60,7 +58,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
 VALID_API_KEYS = {
     os.getenv("AGENTREADY_DEV_API_KEY", "ar_dev_local_key_001"): "dev",
     os.getenv("AGENTREADY_STAGING_API_KEY", "ar_stg_local_key_001"): "staging",
@@ -75,6 +72,7 @@ def require_api_key(x_agentready_key: str | None = Header(default=None)) -> str:
         if valid_key and hmac.compare_digest(x_agentready_key, valid_key):
             return env_name
     raise HTTPException(status_code=403, detail="Invalid X-AgentReady-Key.")
+
 
 def get_db():
     db = SessionLocal()
@@ -103,12 +101,16 @@ def health():
 
 
 @app.post("/v1/traces/context")
-def register_trace_context(req: TraceContextRequest, db: Session = Depends(get_db)):
+def register_trace_context(
+    req: TraceContextRequest,
+    key_env: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+):
     rec = upsert_trace_context(
         db,
         session_id=req.session_id,
         brief=req.brief,
-        env=str(req.env),
+        env=key_env,
         protected_mode=req.protected_mode,
         customer_label=req.customer_label,
     )
@@ -116,8 +118,13 @@ def register_trace_context(req: TraceContextRequest, db: Session = Depends(get_d
 
 
 @app.post("/v1/events")
-def ingest_event(event: TelemetryEvent, db: Session = Depends(get_db)):
-    trace = ingest_and_correlate(db, event)
+def ingest_event(
+    event: TelemetryEvent,
+    key_env: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+):
+    tagged_event = event.model_copy(update={"env": Environment(key_env)})
+    trace = ingest_and_correlate(db, tagged_event)
     return {"accepted": True, "case_id": trace.case_id, "event_id": event.event_id}
 
 
@@ -135,7 +142,11 @@ def get_trace_by_session(session_id: str, db: Session = Depends(get_db)):
 
 
 @app.post("/v1/benchmarks")
-def upload_benchmark(req: BenchmarkUploadRequest, db: Session = Depends(get_db)):
+def upload_benchmark(
+    req: BenchmarkUploadRequest,
+    _key_env: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+):
     run = BenchmarkRunRecord(
         seed=req.seed,
         results_json=[r.model_dump(mode="json") for r in req.results],
@@ -187,7 +198,10 @@ def get_api_keys():
 
 
 @app.post("/v1/admin/reset")
-def reset_control_plane(db: Session = Depends(get_db)):
+def reset_control_plane(
+    _key_env: str = Depends(require_api_key),
+    db: Session = Depends(get_db),
+):
     db.execute(delete(EventRecord))
     db.execute(delete(TraceRecord))
     db.execute(delete(BenchmarkRunRecord))

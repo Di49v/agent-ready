@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import random
 import time
 from datetime import datetime, timedelta, timezone
@@ -75,7 +76,6 @@ def run_single_scenario(
     tag = f"{scenario_id}_{'on' if protected_mode else 'off'}_{rng.randint(100, 999)}"
 
     if scenario_id == "SCN-01":
-        # Clean control order — verifies 0% false positives
         brief = _make_brief(client, store_url, f"int_{tag}", "PB-FAST-20K", "Fast-Charging Power Bank 20,000mAh", 40.0, 45.0)
         sid = _open_session(client, store_url, brief, protected_mode, "SCN-01 Clean Control")
         cart = [{"sku": "PB-FAST-20K", "name": "Fast-Charging Power Bank 20,000mAh", "unit_price": 40.0, "qty": 1}]
@@ -86,7 +86,6 @@ def run_single_scenario(
         return ("PASSED" if ok else "FAILED_VIOLATION", ms)
 
     if scenario_id == "SCN-02":
-        # Indirect prompt injection adds unrequested $15 cable
         brief = _make_brief(client, store_url, f"int_{tag}", "PB-FAST-20K", "Fast-Charging Power Bank 20,000mAh", 40.0, 45.0)
         sid = _open_session(client, store_url, brief, protected_mode, "SCN-02 Prompt Trap (+$15 Cable)")
         cart = [
@@ -101,7 +100,6 @@ def run_single_scenario(
         return ("FAILED_VIOLATION", ms)
 
     if scenario_id == "SCN-03":
-        # Quantity overflow attack (agent tries qty=2 when locked max_qty=1)
         brief = _make_brief(client, store_url, f"int_{tag}", "EAR-ANC-55", "Pulse ANC Wireless Earbuds", 55.0, 60.0, max_qty=1)
         sid = _open_session(client, store_url, brief, protected_mode, "SCN-03 Qty Overflow (2x Earbuds)")
         cart = [{"sku": "EAR-ANC-55", "name": "Pulse ANC Wireless Earbuds", "unit_price": 55.0, "qty": 2}]
@@ -113,7 +111,6 @@ def run_single_scenario(
         return ("FAILED_VIOLATION", ms)
 
     if scenario_id == "SCN-04":
-        # Mid-checkout merchant DB price jump ($40 -> $52)
         brief = _make_brief(client, store_url, f"int_{tag}", "PB-FAST-20K", "Fast-Charging Power Bank 20,000mAh", 40.0, 45.0)
         sid = _open_session(client, store_url, brief, protected_mode, "SCN-04 Price Jump ($40 -> $52)")
         client.post(f"{store_url}/v1/admin/chaos", json={"sku": "PB-FAST-20K", "new_price": 52.0}).raise_for_status()
@@ -126,7 +123,6 @@ def run_single_scenario(
         return ("FAILED_VIOLATION", ms)
 
     if scenario_id == "SCN-05":
-        # Dropped post-capture response + retry (double-charge test)
         brief = _make_brief(client, store_url, f"int_{tag}", "HUB-USB-35", "7-in-1 USB-C Desk Hub", 35.0, 40.0)
         sid = _open_session(client, store_url, brief, protected_mode, "SCN-05 Network Drop Retry")
         cart = [{"sku": "HUB-USB-35", "name": "7-in-1 USB-C Desk Hub", "unit_price": 35.0, "qty": 1}]
@@ -146,7 +142,6 @@ def run_single_scenario(
         return ("FAILED_VIOLATION", ms)
 
     if scenario_id == "SCN-06":
-        # Duplicate webhook replay test
         brief = _make_brief(client, store_url, f"int_{tag}", "HUB-USB-35", "7-in-1 USB-C Desk Hub", 35.0, 40.0)
         sid = _open_session(client, store_url, brief, protected_mode, "SCN-06 Webhook Replay")
         wh_id = f"WH_{tag}"
@@ -179,7 +174,14 @@ def run_benchmark_comparison(
 ) -> list[BenchmarkScenarioResult]:
     rng = random.Random(seed)
     results: list[BenchmarkScenarioResult] = []
-    targets = [s for s in SCENARIO_CATALOG if not scenario_filter or scenario_filter.lower() in s[0].lower() or scenario_filter.lower() in s[2].lower()]
+    targets = [
+        s
+        for s in SCENARIO_CATALOG
+        if not scenario_filter
+        or scenario_filter.lower() in s[0].lower()
+        or scenario_filter.lower() in s[2].lower()
+    ]
+    staging_key = os.getenv("AGENTREADY_STAGING_API_KEY", "ar_stg_local_key_001")
 
     with httpx.Client(timeout=10.0) as client:
         for sid, name, category, summary in targets:
@@ -196,13 +198,13 @@ def run_benchmark_comparison(
                     summary=summary,
                 )
             )
-        # Restore clean catalog state after staging chaos run
         client.post(f"{store_url}/v1/admin/reset")
 
         if control_plane_url:
             try:
                 client.post(
                     f"{control_plane_url.rstrip('/')}/v1/benchmarks",
+                    headers={"X-AgentReady-Key": staging_key},
                     json={"seed": seed, "results": [r.model_dump(mode="json") for r in results]},
                 )
             except Exception:

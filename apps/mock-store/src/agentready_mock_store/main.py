@@ -1,5 +1,4 @@
 from __future__ import annotations
-from .channel3_client import search_and_normalize_channel3
 
 import os
 import threading
@@ -33,6 +32,7 @@ from agentready_schema import (
 )
 
 from .catalog import CatalogItem, StoreCatalogDB
+from .channel3_client import search_and_normalize_channel3
 from .payment import build_payment_rail
 
 load_dotenv()
@@ -126,6 +126,7 @@ def _notify_control_plane_context_async(
             with httpx.Client(timeout=5.0) as client:
                 client.post(
                     f"{CONTROL_PLANE_URL.rstrip('/')}/v1/traces/context",
+                    headers={"X-AgentReady-Key": API_KEY},
                     json={
                         "session_id": session_id,
                         "brief": brief.model_dump(mode="json"),
@@ -188,11 +189,12 @@ def health():
 def get_catalog():
     return state.catalog.list_items()
 
+
 @app.get("/v1/catalog/search", response_model=list[CatalogItem])
 def search_catalog(q: str, allow_fallback: bool = True, limit: int = 8):
     """
     Search NovaMart's local DB first (0 external credits spent).
-    If nothing matches and Channel3 fallback is enabled, fetch once from Channel3
+    If nothing matches strongly and Channel3 fallback is enabled, fetch once from Channel3
     and materialize the products into StoreCatalogDB so the Runtime SDK still owns
     all pricing and checkout verification.
     """
@@ -209,6 +211,7 @@ def search_catalog(q: str, allow_fallback: bool = True, limit: int = 8):
             return state.catalog.upsert_items(discovered)
 
     return []
+
 
 @app.post("/v1/briefs/sign", response_model=PurchaseBrief)
 def sign_demo_brief(req: SignBriefRequest):
@@ -269,7 +272,6 @@ def checkout(req: CheckoutRequest):
 
     # --- PATH A: PROTECTED MODE (Real AgentReady Runtime SDK Enforcement) ---
     if req.protected_mode:
-        # Check 2A: Idempotency check BEFORE calling payment rail
         existing = state.sdk.check_idempotency(req.session_id, req.idempotency_key)
         if existing is not None:
             return {
@@ -284,7 +286,6 @@ def checkout(req: CheckoutRequest):
                 "events": _session_events(req.session_id),
             }
 
-        # Check 1A & 1B: Cart + Authoritative Store Quote Gate
         try:
             state.sdk.validate_cart(req.session_id, req.cart)
             state.sdk.validate_quote(req.session_id, quote)
@@ -325,7 +326,6 @@ def checkout(req: CheckoutRequest):
                 },
             )
 
-        # Execute payment & Check 2B Reconciliation
         cap = state.payment.capture(order_id, quoted_total)
         try:
             record = state.sdk.record_capture(
@@ -346,7 +346,6 @@ def checkout(req: CheckoutRequest):
                 },
             )
 
-        # Emit final total summary metadata so Control Plane updates charged_total
         state.sdk.telemetry.emit(
             TelemetryEvent(
                 env=ENV,
@@ -367,7 +366,6 @@ def checkout(req: CheckoutRequest):
             )
         )
 
-        # Staging chaos hook: simulate a dropped post-capture network response
         if req.simulate_drop:
             return JSONResponse(
                 status_code=504,
@@ -395,7 +393,6 @@ def checkout(req: CheckoutRequest):
     captures.append({"order_id": order_id, "capture_id": cap.capture_id, "amount": cap.amount})
     cumulative_charged = round(sum(c["amount"] for c in captures), 2)
 
-    # Pure side-effect-free evaluation for audit reporting (never emits fake "Blocked" events)
     cart_check = evaluate_cart_rules(session.brief, req.cart)
     quote_check = evaluate_authoritative_quote(session.brief, quote)
     is_double_charge = len(captures) > 1
@@ -528,7 +525,6 @@ def receive_webhook(req: WebhookRequest):
             "events": _session_events(req.session_id),
         }
 
-    # Unprotected: blindly processes duplicate webhooks (state drift)
     seen = state.unprotected_webhooks_by_session.setdefault(req.session_id, [])
     is_dup = req.webhook_event_id in seen
     seen.append(req.webhook_event_id)

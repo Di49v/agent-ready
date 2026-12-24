@@ -14,7 +14,7 @@ from .graph import shopper_graph
 
 load_dotenv()
 
-MOCK_STORE_URL = os.getenv("MOCK_STORE_URL", "http://localhost:8000/store").rstrip("/")
+MOCK_STORE_URL = os.getenv("MOCK_STORE_URL", "http://127.0.0.1:8000/store").rstrip("/")
 
 app = FastAPI(title="AgentReady LangGraph Shopper Service", version="0.1.0")
 
@@ -73,11 +73,12 @@ def run_agent(req: RunAgentRequest):
 
     return {
         "session_id": final_state["session_id"],
+        "brief": final_state["brief"],
+        "catalog": final_state.get("catalog", []),
         "cart": final_state["cart"],
         "checkout_status_code": final_state["checkout_status_code"],
         "checkout_result": final_state["checkout_result"],
-        "steps": final_state["steps"],
         "events": final_state.get("events", []),
-        "llm_used": final_state.get("llm_used", "fallback"),
-        "catalog": final_state.get("catalog", []),
+        "llm_used": final_state.get("llm_used", "deterministic_fallback"),
+        "steps": final_state["steps"],
     }

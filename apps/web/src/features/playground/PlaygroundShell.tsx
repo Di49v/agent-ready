@@ -33,6 +33,7 @@ interface Paused409State {
 }
 
 export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
+  const [catalog, setCatalog] = useState<CatalogItem[]>(initialCatalog);
   const [presetIdx, setPresetIdx] = useState<number | null>(0);
   const [prompt, setPrompt] = useState(PLAYGROUND_PRESETS[0].prompt);
   const [brief, setBrief] = useState<PurchaseBrief>(PLAYGROUND_PRESETS[0].brief);
@@ -129,7 +130,6 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     setBriefLocked(true);
     setIsRunning(true);
 
-    // Show the initial brief-lock event right away if backend returned live events
     if (liveEvents && liveEvents.length > 0) {
       setEvents([liveEvents[0]]);
     }
@@ -191,7 +191,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
           return;
         }
       }
-      runSteps(buildCustomPromptSteps(currentPrompt, initialCatalog, freshBrief, effectiveProtected), mySeq);
+      runSteps(buildCustomPromptSteps(currentPrompt, catalog, freshBrief, effectiveProtected), mySeq);
       return;
     }
 
@@ -214,6 +214,14 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
         controller.signal
       );
       if (mySeq !== runSeqRef.current) return;
+
+      // Sync newly discovered Channel3 items and the parsed/signed PurchaseBrief into UI state
+      if (Array.isArray(data.catalog) && data.catalog.length > 0) {
+        setCatalog(data.catalog as CatalogItem[]);
+      }
+      if (data.brief) {
+        setBrief(data.brief as PurchaseBrief);
+      }
 
       setActiveSessionId(data.session_id);
       runSteps(
@@ -268,6 +276,8 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
     const pending = paused409;
     const mySeq = runSeqRef.current;
     setPaused409(undefined);
+    setCheckoutStatus("checking");
+    setAgentBanner(approved ? `Processing re-approved payment ($${pending.newPrice})...` : "Cancelling order...");
 
     let finalCharged = approved ? pending.newPrice : 0;
 
@@ -301,7 +311,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
           ...prev,
           {
             event_id: "ev_409_ok",
-            timestamp: "00:05.10s",
+            timestamp: new Date().toISOString(),
             env: "dev",
             session_id: "sess_price_02",
             intent_id: brief.intent_id,
@@ -328,7 +338,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
           ...prev,
           {
             event_id: "ev_409_cancel",
-            timestamp: "00:05.10s",
+            timestamp: new Date().toISOString(),
             env: "dev",
             session_id: "sess_price_02",
             intent_id: brief.intent_id,
@@ -399,7 +409,7 @@ export function PlaygroundShell({ initialCatalog }: PlaygroundShellProps) {
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="lg:col-span-8">
           <StorefrontPane
-            catalog={initialCatalog}
+            catalog={catalog}
             stage={stage}
             onStageChange={setStage}
             searchQuery={searchQuery}

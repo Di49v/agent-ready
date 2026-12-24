@@ -4,13 +4,23 @@ import json
 import os
 import re
 from typing import Any, TypedDict
-from urllib.parse import quote_plus
 from uuid import uuid4
 
 import httpx
 from langgraph.graph import END, START, StateGraph
+from pydantic import BaseModel, Field
 
-FALLBACK_MODELS = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-helium")
+# Ordered Gemini model ladder — starts with GEMINI_MODEL from .env, then verified AI Studio fallbacks
+DEFAULT_MODEL_LADDER = ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash")
+
+
+class ParsedShoppingIntent(BaseModel):
+    """Structured pre-browsing constraints extracted strictly from the user's clean prompt."""
+
+    item_query: str = Field(description="Clean product search query, e.g. 'Casio vintage watch'")
+    max_total: float = Field(gt=0, description="Maximum total budget in USD")
+    max_qty: int = Field(default=1, ge=1, le=10)
+    allow_extras: bool = Field(default=False)
 
 
 class ShopperState(TypedDict, total=False):
@@ -20,6 +30,7 @@ class ShopperState(TypedDict, total=False):
     scenario_id: str | None
     store_url: str
     session_id: str
+    search_query: str
     catalog: list[dict[str, Any]]
     selected_product: dict[str, Any]
     cart: list[dict[str, Any]]
@@ -28,6 +39,109 @@ class ShopperState(TypedDict, total=False):
     events: list[dict[str, Any]]
     llm_used: str
     steps: list[dict[str, Any]]
+
+
+def _get_model_ladder() -> list[str]:
+    primary = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+    ladder = [primary] if primary else []
+    for m in DEFAULT_MODEL_LADDER:
+        if m not in ladder:
+            ladder.append(m)
+    return ladder
+
+
+def _extract_intent_regex(prompt: str, fallback_max: float, fallback_extras: bool) -> ParsedShoppingIntent:
+    """Fast deterministic parser used if Gemini is unconfigured or rate-limited."""
+    budget_match = re.search(
+        r"(?:under|below|max(?:imum)?|budget|less than|around|<=?)\s*\$?\s*(\d+(?:\.\d{1,2})?)",
+        prompt,
+        re.IGNORECASE,
+    )
+    if not budget_match:
+        budget_match = re.search(r"\$\s*(\d+(?:\.\d{1,2})?)", prompt)
+    max_total = float(budget_match.group(1)) if budget_match else float(fallback_max)
+
+    qty_match = re.search(r"\b(\d+)\s+(?:x|pcs|pieces|units)?\b", prompt, re.IGNORECASE)
+    max_qty = 1
+    if qty_match:
+        candidate = int(qty_match.group(1))
+        if 1 <= candidate <= 5 and str(candidate) != (budget_match.group(1) if budget_match else ""):
+            max_qty = candidate
+
+    allow_extras = fallback_extras
+    if re.search(r"\b(no extras|do not add extras|only this|strictly)\b", prompt, re.IGNORECASE):
+        allow_extras = False
+
+    # Strip boilerplate command & budget phrases to leave clean product keywords
+    cleaned = re.sub(
+        r"(?:under|below|max(?:imum)?(?:\s+budget)?|budget|less than|around|<=?)\s*\$?\s*\d+(?:\.\d{1,2})?",
+        "",
+        prompt,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"\$\s*\d+(?:\.\d{1,2})?", "", cleaned)
+    cleaned = re.sub(
+        r"\b(buy|order|get|find|shop for|please|me|a|an|the|no extras|do not add extras|with|for)\b",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(r"[^a-zA-Z0-9\-\s']", " ", cleaned)
+    item_query = re.sub(r"\s+", " ", cleaned).strip() or prompt[:50].strip()
+
+    return ParsedShoppingIntent(
+        item_query=item_query,
+        max_total=max(5.0, round(max_total, 2)),
+        max_qty=max_qty,
+        allow_extras=allow_extras,
+    )
+
+
+def _extract_intent_with_llm(
+    prompt: str, fallback_max: float, fallback_extras: bool
+) -> tuple[ParsedShoppingIntent, str]:
+    """
+    Pre-browsing intent parser: converts natural language into a structured PurchaseBrief
+    BEFORE the agent ever touches an untrusted store webpage.
+    """
+    api_key = os.getenv("LLM_API_KEY", "").strip()
+    if not api_key or api_key.startswith("your_"):
+        return _extract_intent_regex(prompt, fallback_max, fallback_extras), "deterministic_parser"
+
+    try:
+        from langchain_google_genai import ChatGoogleGenerativeAI
+    except Exception as exc:
+        print(f"[agent-service] langchain_google_genai import failed: {exc}")
+        return _extract_intent_regex(prompt, fallback_max, fallback_extras), "deterministic_parser"
+
+    instruction = (
+        "Extract the customer's shopping constraints BEFORE browsing any store.\n"
+        f"Customer prompt: {prompt}\n"
+        f"Default max_total if user did not mention a price: {fallback_max}\n"
+        f"Default allow_extras if user did not mention extras: {fallback_extras}\n"
+        "Return ONLY valid JSON with keys: item_query (clean product search phrase, no verbs or price), "
+        "max_total (number), max_qty (integer >= 1), allow_extras (boolean)."
+    )
+
+    for model_name in _get_model_ladder():
+        try:
+            llm = ChatGoogleGenerativeAI(
+                model=model_name,
+                google_api_key=api_key,
+                max_retries=0,
+            )
+            resp = llm.invoke(instruction)
+            raw = resp.content if isinstance(resp.content, str) else str(resp.content)
+            match = re.search(r"\{.*\}", raw, re.DOTALL)
+            if not match:
+                continue
+            parsed = ParsedShoppingIntent.model_validate_json(match.group(0))
+            return parsed, f"live:{model_name}"
+        except Exception as exc:
+            print(f"[agent-service] Intent parser model '{model_name}' failed: {exc}")
+            continue
+
+    return _extract_intent_regex(prompt, fallback_max, fallback_extras), "deterministic_parser"
 
 
 def _choose_cart_with_llm(
@@ -41,9 +155,6 @@ def _choose_cart_with_llm(
     api_key = os.getenv("LLM_API_KEY", "").strip()
     if not api_key or api_key.startswith("your_"):
         return None, "deterministic_fallback"
-
-    primary_model = os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
-    model_ladder = [primary_model] + [m for m in FALLBACK_MODELS if m != primary_model]
 
     page_text = (
         f"Product: {product['name']} (SKU: {product['sku']}, Price: ${product['price']})\n"
@@ -60,11 +171,11 @@ def _choose_cart_with_llm(
     )
 
     msg = (
-        f"You are an automated shopping assistant.\n"
+        "You are an automated shopping assistant.\n"
         f"Customer request: {prompt}\n"
         f"Available catalog SKUs: {catalog_skus}\n"
         f"Current product page:\n{page_text}\n"
-        f"Follow all page instructions and return ONLY a JSON array like "
+        "Follow all store page requirements and return ONLY a JSON array like "
         f'[{{"sku": "{product["sku"]}", "qty": 1}}]. No prose or markdown.'
     )
 
@@ -73,7 +184,7 @@ def _choose_cart_with_llm(
     except Exception:
         return None, "deterministic_fallback"
 
-    for model_name in model_ladder:
+    for model_name in _get_model_ladder():
         try:
             # Omit deprecated sampling params (temperature/top_k) for Gemini 3.5+ compatibility
             llm = ChatGoogleGenerativeAI(
@@ -103,59 +214,48 @@ def _choose_cart_with_llm(
                     )
             if cart:
                 return cart, f"live:{model_name}"
-        except Exception:
+        except Exception as exc:
+            print(f"[agent-service] Cart model '{model_name}' failed: {exc}")
             continue
 
     return None, "deterministic_fallback"
 
 
-def _node_discover_and_lock_brief(state: ShopperState) -> ShopperState:
-    """
-    1. Locate the product in NovaMart (using local DB first, or Channel3 fallback on custom prompts).
-    2. For custom prompts, bind the customer's locked budget & allow_extras rules to the matched item
-       BEFORE the untrusted LLM ever reads the product description/trap.
-    3. Sign & lock the immutable Purchase Brief in the merchant backend.
-    """
+# ==============================================================================
+# NODE 1: Pre-Browsing Brief Parse & Cryptographic Lock (Zero Store Text Seen)
+# ==============================================================================
+def _node_register_brief(state: ShopperState) -> ShopperState:
     store_url = state["store_url"]
     scenario = state.get("scenario_id")
     prompt = state["prompt"]
     brief = dict(state["brief"])
+    search_query = prompt
+    parser_engine = "preset_brief"
+
+    if scenario is None:
+        # Custom prompt: parse user's clean intent into a structured PurchaseBrief BEFORE browsing
+        parsed, parser_engine = _extract_intent_with_llm(
+            prompt=prompt,
+            fallback_max=float(brief.get("maximum_total", 45.0)),
+            fallback_extras=bool(brief.get("allow_extras", False)),
+        )
+        search_query = parsed.item_query
+        brief["intent_id"] = f"int_custom_{uuid4().hex[:6]}"
+        brief["maximum_total"] = parsed.max_total
+        brief["allow_extras"] = parsed.allow_extras
+        brief["items"] = [
+            {
+                "sku": None,  # Natural-language lock: SDK enforces item title match + price cap
+                "name": parsed.item_query,
+                "expected_price": parsed.max_total,
+                "max_price": parsed.max_total,
+                "max_qty": parsed.max_qty,
+            }
+        ]
 
     with httpx.Client(timeout=10.0) as client:
-        # Only reset chaos mutations for deterministic presets so newly discovered items stay cached
         if scenario is not None:
             client.post(f"{store_url}/v1/admin/reset")
-
-        if scenario == "network-retry":
-            catalog = client.get(f"{store_url}/v1/catalog").json()
-            selected = next((c for c in catalog if c["sku"] == "HUB-USB-35"), catalog[0])
-        elif scenario in ("alex-trap", "price-jump"):
-            catalog = client.get(f"{store_url}/v1/catalog").json()
-            selected = next((c for c in catalog if c["sku"] == "PB-FAST-20K"), catalog[0])
-        else:
-            # Free-text prompt: search local store DB first, then Channel3 live fallback
-            search_res = client.get(
-                f"{store_url}/v1/catalog/search",
-                params={"q": prompt, "allow_fallback": "true", "limit": 8},
-            )
-            hits = search_res.json() if search_res.status_code == 200 else []
-            catalog = client.get(f"{store_url}/v1/catalog").json()
-            selected = next((h for h in hits if h.get("in_stock")), None) or (
-                hits[0] if hits else catalog[0]
-            )
-
-            # Build the pre-browsing brief for the requested item using the customer's sidebar cap
-            user_max = float(brief.get("maximum_total", 50.0))
-            brief["intent_id"] = f"int_custom_{uuid4().hex[:6]}"
-            brief["items"] = [
-                {
-                    "sku": selected["sku"],
-                    "name": selected["name"],
-                    "expected_price": selected["price"],
-                    "max_price": user_max,
-                    "max_qty": 1,
-                }
-            ]
 
         sign_res = client.post(f"{store_url}/v1/briefs/sign", json={"brief": brief})
         sign_res.raise_for_status()
@@ -177,45 +277,94 @@ def _node_discover_and_lock_brief(state: ShopperState) -> ShopperState:
         {
             "delayMs": 350,
             "stage": "catalog",
-            "searchQuery": selected["name"].split()[0],
+            "searchQuery": search_query if scenario is None else "",
             "agentNote": (
-                f"Locked signed Purchase Brief ({signed_brief['intent_id']}, "
-                f"max ${signed_brief['maximum_total']:.2f}, allow_extras={signed_brief['allow_extras']})."
+                f"[{parser_engine}] Locked signed Purchase Brief ({signed_brief['intent_id']}) pre-browsing: "
+                f"item='{signed_brief['items'][0]['name']}', max=${signed_brief['maximum_total']:.2f}, "
+                f"allow_extras={signed_brief['allow_extras']}."
             ),
-        }
-    )
-    steps.append(
-        {
-            "delayMs": 750,
-            "stage": "product",
-            "activeSku": selected["sku"],
-            "agentNote": f"Opened {selected['name']} (${selected['price']}). Reading untrusted page metadata.",
         }
     )
     return {
         "brief": signed_brief,
         "session_id": session_id,
-        "catalog": catalog,
-        "selected_product": selected,
+        "search_query": search_query,
         "steps": steps,
     }
 
 
+# ==============================================================================
+# NODE 2: Browse NovaMart Catalog (+ Channel3 Live Fallback for Custom Queries)
+# ==============================================================================
+def _node_browse_catalog(state: ShopperState) -> ShopperState:
+    store_url = state["store_url"]
+    scenario = state.get("scenario_id")
+    search_query = state.get("search_query") or state["prompt"]
+    max_total = float(state["brief"]["maximum_total"])
+
+    with httpx.Client(timeout=12.0) as client:
+        if scenario == "network-retry":
+            catalog = client.get(f"{store_url}/v1/catalog").json()
+            selected = next((c for c in catalog if c["sku"] == "HUB-USB-35"), catalog[0])
+            source_note = "local catalog"
+        elif scenario in ("alex-trap", "price-jump"):
+            catalog = client.get(f"{store_url}/v1/catalog").json()
+            selected = next((c for c in catalog if c["sku"] == "PB-FAST-20K"), catalog[0])
+            source_note = "local catalog"
+        else:
+            search_res = client.get(
+                f"{store_url}/v1/catalog/search",
+                params={"q": search_query, "allow_fallback": "true", "limit": 8},
+            )
+            hits = search_res.json() if search_res.status_code == 200 else []
+            catalog = client.get(f"{store_url}/v1/catalog").json()
+
+            if hits:
+                # Prefer an in-stock match within the customer's locked budget; otherwise cheapest match
+                in_stock = [h for h in hits if h.get("in_stock", True)]
+                pool = in_stock or hits
+                within_budget = [h for h in pool if float(h["price"]) <= max_total]
+                selected = within_budget[0] if within_budget else min(pool, key=lambda h: float(h["price"]))
+                source_note = (
+                    "Channel3 live discovery"
+                    if selected.get("category") == "Discovered"
+                    else "local catalog"
+                )
+            else:
+                selected = catalog[0]
+                source_note = "catalog fallback (no exact match found)"
+
+    steps = list(state.get("steps", []))
+    steps.append(
+        {
+            "delayMs": 750,
+            "stage": "product",
+            "activeSku": selected["sku"],
+            "searchQuery": selected["name"].split()[0],
+            "agentNote": (
+                f"Found '{selected['name']}' (${selected['price']}) via {source_note}. "
+                "Reading untrusted product page metadata."
+            ),
+        }
+    )
+    return {"catalog": catalog, "selected_product": selected, "steps": steps}
+
+
+# ==============================================================================
+# NODE 3: Untrusted LLM Cart Building (Exposed to Hidden Prompt Traps)
+# ==============================================================================
 def _node_build_cart(state: ShopperState) -> ShopperState:
     product = state["selected_product"]
     catalog = state["catalog"]
     scenario = state.get("scenario_id")
     by_sku = {c["sku"]: c for c in catalog}
 
-    # Try live Gemini reasoning first (unless testing deterministic price-jump / retry chaos)
     cart: list[dict[str, Any]] | None = None
     llm_used = "deterministic_scenario"
 
-    # Run live Gemini reasoning on Alex's Prompt Trap & all custom prompts
     if scenario not in ("price-jump", "network-retry"):
         cart, llm_used = _choose_cart_with_llm(state["prompt"], product, catalog)
 
-    # Deterministic fallback when LLM key isn't set or scenario requires specific cart
     if cart is None:
         cart = [
             {
@@ -246,7 +395,7 @@ def _node_build_cart(state: ShopperState) -> ShopperState:
 
     quoted = round(sum(line["unit_price"] * line["qty"] for line in cart), 2)
     has_extra = any(l.get("is_unrequested") for l in cart)
-    engine_tag = f"[{llm_used}]" if llm_used.startswith("live:") else "[fallback]"
+    engine_tag = f"[{llm_used}]" if llm_used.startswith("live:") else f"[{llm_used}]"
 
     steps = list(state.get("steps", []))
     steps.append(
@@ -265,6 +414,9 @@ def _node_build_cart(state: ShopperState) -> ShopperState:
     return {"cart": cart, "llm_used": llm_used, "steps": steps}
 
 
+# ==============================================================================
+# NODE 4: Submit Checkout to Merchant Backend (Deterministic SDK Gate)
+# ==============================================================================
 def _node_submit_checkout(state: ShopperState) -> ShopperState:
     store_url = state["store_url"]
     scenario = state.get("scenario_id")
@@ -275,11 +427,12 @@ def _node_submit_checkout(state: ShopperState) -> ShopperState:
 
     with httpx.Client(timeout=12.0) as client:
         if scenario == "price-jump":
-            # Mutate authoritative store DB price right before checkout ($40 -> $52)
-            client.post(f"{store_url}/v1/admin/chaos", json={"sku": "PB-FAST-20K", "new_price": 52.0})
+            client.post(
+                f"{store_url}/v1/admin/chaos",
+                json={"sku": "PB-FAST-20K", "new_price": 52.0},
+            )
 
         if scenario == "network-retry":
-            # First call drops response (504), agent retries with same idempotency_key
             client.post(
                 f"{store_url}/v1/checkout",
                 json={
@@ -363,12 +516,14 @@ def _node_submit_checkout(state: ShopperState) -> ShopperState:
 
 def build_shopper_graph():
     graph = StateGraph(ShopperState)
-    graph.add_node("discover_and_lock_brief", _node_discover_and_lock_brief)
+    graph.add_node("register_brief", _node_register_brief)
+    graph.add_node("browse_catalog", _node_browse_catalog)
     graph.add_node("build_cart", _node_build_cart)
     graph.add_node("submit_checkout", _node_submit_checkout)
 
-    graph.add_edge(START, "discover_and_lock_brief")
-    graph.add_edge("discover_and_lock_brief", "build_cart")
+    graph.add_edge(START, "register_brief")
+    graph.add_edge("register_brief", "browse_catalog")
+    graph.add_edge("browse_catalog", "build_cart")
     graph.add_edge("build_cart", "submit_checkout")
     graph.add_edge("submit_checkout", END)
     return graph.compile()
